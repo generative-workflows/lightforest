@@ -1,13 +1,37 @@
 export type Element = number
 export type View = { build: () -> Element }
-export type ButtonProps = { text: string, onClick: () -> () }
-export type GridProps = { columns: number, children: {Element} }
+
+type Point = { x: number, y: number }
+-- Positions are window pixels. Bounds and origin are fixed at press time.
+export type DragEvent = {
+    id: string,
+    phase: "begin" | "preview" | "commit" | "cancel",
+    origin: Point,
+    position: Point,
+    delta: Point,
+    bounds: { x: number, y: number, width: number, height: number },
+    modifiers: { shift: boolean, control: boolean, alt: boolean, platform: boolean },
+}
+
+-- IDs are unique within a view. Queued events use the latest handler for that
+-- mount. Removing the element ends the mount, even if its ID is reused later.
+-- By default clicks bubble and a drag starts after two pixels of movement.
+export type Interactions = {
+    id: string,
+    onClick: ((id: string) -> ())?,
+    onDrag: ((event: DragEvent) -> ())?,
+    dragStart: ("immediate" | "threshold")?,
+    propagation: ("bubble" | "stop")?,
+}
+export type ButtonProps = Interactions & { text: string }
+type Grid = { columns: number, children: {Element} }
+export type GridProps = (Grid & Interactions) | (Grid & { read onClick: nil, read onDrag: nil })
 
 type Native = {
-    column: ({Element}) -> Element,
-    grid: (number, {Element}) -> Element,
-    text: (string) -> Element,
-    button: (string, () -> ()) -> Element,
+    column: ({Element}, Interactions?) -> Element,
+    grid: (GridProps) -> Element,
+    text: (string, Interactions?) -> Element,
+    button: (ButtonProps) -> Element,
     notify: () -> (),
 }
 
@@ -15,23 +39,23 @@ local native: Native = ...
 local ui = {}
 
 --[[ Creates text for the current build. ]]
-function ui.text(text: string): Element
-    return native.text(text)
+function ui.text(text: string, interactions: Interactions?): Element
+    return native.text(text, interactions)
 end
 
---[[ Creates a button that invokes onClick in this view's VM. ]]
+--[[ Creates a keyed button. A shared click handler receives the button ID. ]]
 function ui.button(props: ButtonProps): Element
-    return native.button(props.text, props.onClick)
+    return native.button(props)
 end
 
 --[[ Stacks the supplied elements vertically in order. ]]
-function ui.column(children: {Element}): Element
-    return native.column(children)
+function ui.column(children: {Element}, interactions: Interactions?): Element
+    return native.column(children, interactions)
 end
 
 --[[ Arranges the children in rows with a fixed number of columns. ]]
 function ui.grid(props: GridProps): Element
-    return native.grid(props.columns, props.children)
+    return native.grid(props)
 end
 
 --[[ Requests one rebuild when the current view callback returns. ]]

@@ -1,34 +1,45 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use gpui::EntityId;
 use lightforest_runtime::Instance;
-use lightforest_runtime::mlua::{self, Error, FromLuaMulti, Function, Lua, Table, Thread};
+use lightforest_runtime::mlua::{
+    self, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Thread,
+};
 
-use crate::tree::{CallbackId, ElementTree, Generation, Node};
+use crate::mounts::{Binding, Mounts};
+use crate::tree::{ElementTree, Node};
 use crate::{Action, Event, ViewConnection};
 
 // Keep the handle exactly representable as a Luau number (32 + 20 bits).
 const STRIDE: u64 = 1 << 20;
 
+#[derive(Clone, Copy, Default)]
+struct BuildId(u32);
+
 struct Build {
-    generation: Generation,
+    id: BuildId,
     nodes: Vec<Node>,
-    callbacks: Vec<Function>,
+    bindings: Vec<(usize, Binding)>,
 }
 
 impl Build {
-    fn push(&mut self, node: Node) -> mlua::Result<u64> {
+    fn push(&mut self, node: Node, props: Option<Table>) -> mlua::Result<u64> {
         let index = self.nodes.len() as u64;
         if index >= STRIDE {
             return Err(Error::runtime("too many elements in one build"));
         }
+        if let Some(props) = props
+            && let Some(binding) = Binding::read(&props)?
+        {
+            self.bindings.push((self.nodes.len(), binding));
+        }
         self.nodes.push(node);
-        Ok(u64::from(self.generation.0) * STRIDE + index)
+        Ok(u64::from(self.id.0) * STRIDE + index)
     }
 
     fn index(&self, handle: f64) -> mlua::Result<usize> {
-        let index = handle - f64::from(self.generation.0) * STRIDE as f64;
+        let index = handle - f64::from(self.id.0) * STRIDE as f64;
         if index.fract() != 0.0 || index < 0.0 || index >= self.nodes.len() as f64 {
             return Err(Error::runtime("expected an element from the current build"));
         }
@@ -47,15 +58,15 @@ impl Build {
         Ok(children)
     }
 
-    fn finish(self, handle: f64) -> Result<(ElementTree, Vec<Function>)> {
+    fn finish(self, handle: f64, current: &Mounts) -> Result<(ElementTree, Mounts)> {
         let root = self.index(handle)?;
-        let tree = ElementTree {
-            generation: self.generation,
+        let mut tree = ElementTree {
+            interactions: HashMap::with_capacity(self.bindings.len()),
             nodes: self.nodes,
             root,
         };
-        tree.validate()?;
-        Ok((tree, self.callbacks))
+        let mounts = current.reconcile(&mut tree, self.bindings)?;
+        Ok((tree, mounts))
     }
 }
 
@@ -75,7 +86,7 @@ struct Invoke(Function);
 
 pub fn initialize(lua: &Lua) -> mlua::Result<()> {
     let invoke = lua
-        .load("local enter, fn = ...; enter(); return fn()")
+        .load("local enter, fn = ...; enter(); return fn(select(3, ...))")
         .set_name("ui/invoke")
         .into_function()?;
     lua.set_app_data(Invoke(invoke));
@@ -86,6 +97,7 @@ async fn invoke<T: 'static, R: FromLuaMulti>(
     instance: &mut Instance,
     function: Function,
     state: T,
+    args: impl IntoLuaMulti,
 ) -> Result<(T, R)> {
     let lua = function
         .weak_lua()
@@ -107,52 +119,59 @@ async fn invoke<T: 'static, R: FromLuaMulti>(
         });
         Ok(())
     })?;
-    let result = instance.call(invoke, (enter, function)).await;
+    let result = instance.call(invoke, (enter, function, args)).await;
     let active = lua.remove_app_data::<Active<T>>();
     let value = result?;
     Ok((active.context("UI call did not enter")?.state, value))
 }
 
-fn construct(lua: &Lua, node: impl FnOnce(&mut Build) -> mlua::Result<Node>) -> mlua::Result<u64> {
+fn construct(
+    lua: &Lua,
+    props: Option<Table>,
+    node: impl FnOnce(&Build) -> mlua::Result<Node>,
+) -> mlua::Result<u64> {
     let mut active = lua
         .app_data_mut::<Active<Build>>()
         .filter(|active| active.thread == lua.current_thread())
         .ok_or_else(|| Error::runtime("elements can only be created during build"))?;
-    let node = node(&mut active.state)?;
-    active.state.push(node)
+    let node = node(&active.state)?;
+    active.state.push(node, props)
 }
 
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
     ui.set(
         "text",
-        lua.create_function(|lua, text: String| construct(lua, |_| Ok(Node::Text(text))))?,
+        lua.create_function(|lua, (text, props): (String, Option<Table>)| {
+            construct(lua, props, |_| Ok(Node::Text(text)))
+        })?,
     )?;
     ui.set(
         "button",
-        lua.create_function(|lua, (text, callback): (String, Function)| {
-            construct(lua, |build| {
-                let on_click = CallbackId(build.callbacks.len());
-                build.callbacks.push(callback);
-                Ok(Node::Button { text, on_click })
-            })
+        lua.create_function(|lua, props: Table| {
+            let text = props.raw_get("text")?;
+            construct(lua, Some(props), |_| Ok(Node::Button { text }))
         })?,
     )?;
     ui.set(
         "column",
-        lua.create_function(|lua, children: Table| {
-            construct(lua, |build| Ok(Node::Column(build.children(children)?)))
+        lua.create_function(|lua, (children, props): (Table, Option<Table>)| {
+            construct(lua, props, |build| {
+                Ok(Node::Column(build.children(children)?))
+            })
         })?,
     )?;
     ui.set(
         "grid",
-        lua.create_function(|lua, (columns, children): (f64, Table)| {
+        lua.create_function(|lua, props: Table| {
+            let columns: f64 = props.raw_get("columns")?;
+            let children = props.raw_get("children")?;
             if columns.fract() != 0.0 || !(1.0..=f64::from(u16::MAX)).contains(&columns) {
                 return Err(Error::runtime(
                     "expected a positive integer column count up to 65535",
                 ));
             }
-            construct(lua, |build| {
+            construct(lua, Some(props), |build| {
                 Ok(Node::Grid {
                     columns: columns as u16,
                     children: build.children(children)?,
@@ -178,14 +197,14 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
 struct LiveView {
     view: Table,
     connection: ViewConnection,
-    callbacks: BTreeMap<Generation, Vec<Function>>,
+    mounts: Mounts,
 }
 
 /// One collection per instance. Drive attach and dispatch serially on its worker.
 #[derive(Default)]
 pub struct Views {
     live: HashMap<EntityId, LiveView>,
-    generation: u32,
+    build_id: BuildId,
 }
 
 impl Views {
@@ -202,9 +221,9 @@ impl Views {
         let mut live = LiveView {
             view,
             connection,
-            callbacks: BTreeMap::new(),
+            mounts: Mounts::default(),
         };
-        rebuild(instance, &mut live, &mut self.generation).await?;
+        rebuild(instance, &mut live, &mut self.build_id).await?;
         self.live.insert(live.connection.id, live);
         Ok(())
     }
@@ -217,47 +236,47 @@ impl Views {
         let Some(live) = self.live.get_mut(&id) else {
             return Ok(());
         };
-        match action {
+        let (state, ()) = match action {
             Action::Close => {
                 self.live.remove(&id);
+                return Ok(());
             }
-            Action::Rendered(generation) => {
-                // Older clicks precede this acknowledgement in the same inbox.
-                // Keep this generation and any newer builds still in transit.
-                live.callbacks = live.callbacks.split_off(&generation);
-            }
-            Action::Click(generation, id) => {
-                let Some(callback) = live
-                    .callbacks
-                    .get(&generation)
-                    .and_then(|callbacks| callbacks.get(id.0))
+            Action::Click(target) => {
+                let Some(handler) = live.mounts.listeners(&target).and_then(|l| l.click.clone())
                 else {
                     return Ok(());
                 };
-                let (state, ()) = invoke(instance, callback.clone(), Callback::default()).await?;
-                if state.notified {
-                    rebuild(instance, live, &mut self.generation).await?;
-                }
+                invoke(instance, handler, Callback::default(), target.key.as_ref()).await?
             }
+            Action::Drag(event) => {
+                let Some(handler) = live
+                    .mounts
+                    .listeners(&event.target)
+                    .and_then(|l| l.drag.clone())
+                else {
+                    return Ok(());
+                };
+                invoke(instance, handler, Callback::default(), event).await?
+            }
+        };
+        if state.notified {
+            rebuild(instance, live, &mut self.build_id).await?;
         }
         Ok(())
     }
 }
 
-async fn rebuild(instance: &mut Instance, live: &mut LiveView, generation: &mut u32) -> Result<()> {
-    *generation = generation
-        .checked_add(1)
-        .context("UI generation exhausted")?;
+async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId) -> Result<()> {
+    id.0 = id.0.checked_add(1).context("UI build IDs exhausted")?;
     let build = Build {
-        generation: Generation(*generation),
+        id: *id,
         nodes: Vec::new(),
-        callbacks: Vec::new(),
+        bindings: Vec::new(),
     };
-    let (build, handle) = invoke(instance, live.view.raw_get("build")?, build).await?;
-    let (tree, callbacks) = build.finish(handle)?;
-    let generation = tree.generation;
+    let (build, handle) = invoke(instance, live.view.raw_get("build")?, build, ()).await?;
+    let (tree, mounts) = build.finish(handle, &live.mounts)?;
     if live.connection.trees.send(tree).is_ok() {
-        live.callbacks.insert(generation, callbacks);
+        live.mounts = mounts;
     }
     Ok(())
 }

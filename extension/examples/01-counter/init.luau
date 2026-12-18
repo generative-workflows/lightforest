@@ -12,6 +12,7 @@ local function createView(): ui.View
 
     local function build(): ui.Element
         return ui.button {
+            id = "counter",
             text = `Counter {id}: {count}`,
             onClick = function()
                 count += 1

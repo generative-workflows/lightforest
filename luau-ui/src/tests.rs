@@ -2,13 +2,17 @@ use std::fs;
 
 use anyhow::Result;
 use futures_lite::future::block_on;
-use gpui::EntityId;
+use gpui::{
+    Context, Entity, EntityId, IntoElement, Modifiers, MouseButton, Pixels, Point, Render,
+    TestAppContext, VisualTestContext, Window, point, px,
+};
 use lightforest_runtime::{Instance, InstanceConfig, Runtime};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
+use crate::gesture::Phase;
 use crate::tree::{ElementTree, Node};
-use crate::{Action, Event, ViewConnection, Views, library};
+use crate::{Action, Event, View, ViewConnection, Views, library};
 
 fn instantiate(source: &str) -> Result<Instance> {
     let root = tempdir()?;
@@ -37,16 +41,19 @@ impl Mount {
         Ok(Self { id, trees })
     }
 
-    fn button(&mut self, expected: &str) -> (Event, Event) {
+    fn button(&mut self, expected: &str) -> Event {
         let tree = self.trees.try_recv().unwrap();
-        let Node::Button { text, on_click } = &tree.nodes[tree.root] else {
+        let Node::Button { text } = &tree.nodes[tree.root] else {
             panic!("expected button");
         };
         assert_eq!(text, expected);
-        (
-            Event(self.id, Action::Click(tree.generation, *on_click)),
-            Event(self.id, Action::Rendered(tree.generation)),
-        )
+        self.click(&tree, tree.root)
+    }
+
+    fn click(&self, tree: &ElementTree, index: usize) -> Event {
+        let props = &tree.interactions[&index];
+        assert!(props.click);
+        Event(self.id, Action::Click(props.target.clone()))
     }
 }
 
@@ -62,7 +69,7 @@ fn views_share_the_vm_and_rebuild_independently() -> Result<()> {
                 local id, count = total, 0
                 return {build = function()
                     return ui.button {
-                        text = `{id}/{count}`,
+                        id = "count", text = `{id}/{count}`,
                         onClick = function()
                             count += 1
                             ui.notify()
@@ -77,26 +84,12 @@ fn views_share_the_vm_and_rebuild_independently() -> Result<()> {
         let mut views = Views::new();
         let mut left = Mount::new(1, &mut instance, &mut views).await?;
         let mut right = Mount::new(2, &mut instance, &mut views).await?;
-        let (click, _) = left.button("1/0");
-        let (other, _) = right.button("2/0");
-        // Both clicks target the first tree. GPUI skips the intermediate build.
+        let click = left.button("1/0");
+        let other = right.button("2/0");
+        views.dispatch(&mut instance, click.clone()).await?;
         views.dispatch(&mut instance, click).await?;
-        views.dispatch(&mut instance, click).await?;
-        let (skipped, _) = left.button("1/1");
-        let (current, rendered) = left.button("1/2");
-
-        // A new build can already be in transit when the acknowledgement arrives.
-        views.dispatch(&mut instance, current).await?;
-        let (pending, _) = left.button("1/3");
-        views.dispatch(&mut instance, rendered).await?;
-        for stale in [click, skipped] {
-            views.dispatch(&mut instance, stale).await?;
-        }
-        assert!(left.trees.is_empty());
-        views.dispatch(&mut instance, current).await?;
-        views.dispatch(&mut instance, pending).await?;
-        left.button("1/4");
-        left.button("1/5");
+        left.button("1/1");
+        left.button("1/2");
         assert!(left.trees.is_empty() && right.trees.is_empty());
         views
             .dispatch(&mut instance, Event(left.id, Action::Close))
@@ -119,7 +112,7 @@ fn stale_handles_are_rejected_and_failed_builds_can_recover() -> Result<()> {
                 return {build = function()
                     if count == 1 then return old end
                     if count == 2 then return ui.text("recovered") end
-                    old = ui.button {text = "go", onClick = function()
+                    old = ui.button {id = "go", text = "go", onClick = function()
                         count += 1
                         ui.notify()
                     end}
@@ -130,8 +123,11 @@ fn stale_handles_are_rejected_and_failed_builds_can_recover() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
-        let (click, _) = view.button("go");
-        let error = views.dispatch(&mut instance, click).await.unwrap_err();
+        let click = view.button("go");
+        let error = views
+            .dispatch(&mut instance, click.clone())
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("current build"));
         assert!(view.trees.is_empty());
         views.dispatch(&mut instance, click).await?;
@@ -152,7 +148,7 @@ fn notify_only_applies_to_the_invoking_callback() -> Result<()> {
             assert(not pcall(ui.text, "outside build"))
             return {createView = function()
                 return {build = function()
-                    return ui.button {text = "idle", onClick = function()
+                    return ui.button {id = "idle", text = "idle", onClick = function()
                         task.spawn(function() ui.notify() end)
                     end}
                 end}
@@ -161,7 +157,7 @@ fn notify_only_applies_to_the_invoking_callback() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
-        let (click, _) = view.button("idle");
+        let click = view.button("idle");
         views.dispatch(&mut instance, click).await?;
         assert!(view.trees.is_empty());
         Ok(())
@@ -178,7 +174,7 @@ fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
                 local selected = "none"
                 local function button(name)
                     return ui.button {
-                        text = name,
+                        id = name, text = name,
                         onClick = function() selected = name; ui.notify() end,
                     }
                 end
@@ -207,10 +203,7 @@ fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
         let Node::Column(column) = &tree.nodes[children[0]] else {
             panic!("expected a column in the first cell");
         };
-        let Node::Button { on_click, .. } = &tree.nodes[column[1]] else {
-            panic!("expected nested button");
-        };
-        let click = Event(mount.id, Action::Click(tree.generation, *on_click));
+        let click = mount.click(&tree, column[1]);
         views.dispatch(&mut instance, click).await?;
         let updated = mount.trees.try_recv()?;
         assert!(
@@ -308,4 +301,281 @@ fn nesting_accepts_256_levels_and_rejects_257() -> Result<()> {
         assert!(error.to_string().contains("exceeds 256 levels"));
         Ok(())
     })
+}
+
+#[test]
+fn queued_click_uses_latest_handler_after_reordering() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                local step = 0
+                return {build = function()
+                    local snapshot = step
+                    local function select(id)
+                        assert(id == "b")
+                        step = snapshot + 1
+                        ui.notify()
+                    end
+                    local a = ui.button { id = "a", text = "other", onClick = select }
+                    local b = ui.button { id = "b", text = tostring(step), onClick = select }
+                    return ui.column(if step == 0 then {a, b} else {b, a})
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        let first = view.trees.try_recv()?;
+        let click = view.click(&first, 1);
+        views.dispatch(&mut instance, click.clone()).await?;
+        views.dispatch(&mut instance, click).await?;
+        let second = view.trees.try_recv()?;
+        let third = view.trees.try_recv()?;
+        assert_eq!(
+            first.interactions[&1].target,
+            second.interactions[&1].target
+        );
+        assert!(matches!(&third.nodes[1], Node::Button { text } if text == "2"));
+        Ok(())
+    })
+}
+
+#[test]
+fn removing_then_reusing_a_key_never_revives_an_old_event() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                local show = true
+                local function toggle() show = not show; ui.notify() end
+                return {build = function()
+                    local button = ui.button { id = "viewer", text = "remove", onClick = toggle }
+                    if show then return button end
+                    return ui.button { id = "replace", text = "restore", onClick = toggle }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        let stale = view.button("remove");
+        views.dispatch(&mut instance, stale.clone()).await?;
+        let restore = view.button("restore");
+        views.dispatch(&mut instance, stale.clone()).await?;
+        assert!(view.trees.is_empty());
+        views.dispatch(&mut instance, restore).await?;
+        let fresh = view.button("remove");
+        views.dispatch(&mut instance, stale).await?;
+        assert!(view.trees.is_empty());
+        views.dispatch(&mut instance, fresh).await?;
+        view.button("restore");
+        Ok(())
+    })
+}
+
+#[test]
+fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                local n = 0
+                return {build = function()
+                    local function advance() n += 1; ui.notify() end
+                    assert(not pcall(ui.button, { text = "missing", onClick = advance }))
+                    assert(not pcall(ui.text, "empty", { id = "", onClick = advance }))
+                    local first = ui.text("first", { id = "a", onClick = advance })
+                    if n == 1 then
+                        return ui.column({first}, { id = "a", onClick = error })
+                    end
+                    if n == 2 then return ui.text("done", { id = "a" }) end
+                    return first
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        let tree = view.trees.try_recv()?;
+        let click = view.click(&tree, tree.root);
+        let error = views
+            .dispatch(&mut instance, click.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("duplicate element id"));
+        assert!(view.trees.is_empty());
+        views.dispatch(&mut instance, click.clone()).await?;
+        let updated = view.trees.try_recv()?;
+        assert!(!updated.interactions[&updated.root].click);
+        views.dispatch(&mut instance, click).await?;
+        assert!(view.trees.is_empty());
+        Ok(())
+    })
+}
+
+struct Host(Entity<View>);
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+fn interactive_view<'a>(
+    cx: &'a mut TestAppContext,
+    instance: &mut Instance,
+    views: &mut Views,
+) -> (
+    &'a mut VisualTestContext,
+    mpsc::UnboundedReceiver<Event>,
+    Point<Pixels>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (view, connection) = cx.update(|cx| {
+        View::new(cx, move |event| {
+            let _ = tx.send(event);
+        })
+    });
+    let factory = instance.exports().get("createView").unwrap();
+    let table = block_on(instance.call(factory, ())).unwrap();
+    block_on(views.attach(instance, table, connection)).unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Host(view));
+    let center = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let size = window.viewport_size();
+        point(size.width * 0.5, size.height * 0.5)
+    });
+    (cx, rx, center)
+}
+
+#[gpui::test]
+fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            local step = 0
+            return {build = function()
+                local snapshot = step
+                if step == 6 then
+                    return ui.button { id = "done", text = "Done", onClick = function() end }
+                end
+                local button = ui.button {
+                    id = "gain",
+                    text = "Drag",
+                    propagation = "stop",
+                    onClick = function(id) assert(id == "gain") end,
+                    onDrag = function(event)
+                        assert(event.id == "gain" and event.bounds.width > 0)
+                        assert(event.position.x - event.origin.x == event.delta.x)
+                        assert(snapshot == step)
+                        step += 1
+                        ui.notify()
+                    end,
+                }
+                return ui.column({button}, { id = "parent", onClick = error })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let outside = center + point(px(200.), px(0.));
+    let left = MouseButton::Left;
+    let keys = Modifiers::default();
+
+    // Cancelling before the threshold produces neither a drag nor a click.
+    cx.simulate_mouse_down(center, left, keys);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(center, left, keys);
+    assert!(rx.is_empty());
+
+    // At the threshold the press is still eligible for a click.
+    let nearby = center + point(px(2.), px(0.));
+    cx.simulate_mouse_down(center, left, keys);
+    cx.simulate_mouse_move(nearby, left, keys);
+    cx.simulate_mouse_up(nearby, left, keys);
+    let click = rx.try_recv().unwrap();
+    assert!(matches!(&click.1, Action::Click(target) if target.key == "gain"));
+    block_on(views.dispatch(&mut instance, click)).unwrap();
+    assert!(rx.is_empty());
+
+    let mut drag = |phase, cx: &mut VisualTestContext| {
+        let event = rx.try_recv().unwrap();
+        assert!(matches!(&event.1, Action::Drag(data) if data.phase == phase));
+        block_on(views.dispatch(&mut instance, event)).unwrap();
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+    };
+    cx.simulate_mouse_down(center, left, keys);
+    cx.simulate_mouse_move(outside, left, keys);
+    drag(Phase::Begin, cx);
+    drag(Phase::Preview, cx);
+    cx.simulate_mouse_up(center, left, keys);
+    drag(Phase::Commit, cx);
+    cx.simulate_mouse_down(center, left, keys);
+    cx.simulate_mouse_move(outside, left, keys);
+    drag(Phase::Begin, cx);
+    drag(Phase::Preview, cx);
+    cx.simulate_keystrokes("escape");
+    drag(Phase::Cancel, cx);
+    cx.simulate_mouse_up(center, left, keys);
+    assert!(rx.is_empty());
+    cx.simulate_click(center, keys);
+    assert!(matches!(rx.try_recv().unwrap().1, Action::Click(target) if target.key == "done"));
+}
+
+#[gpui::test]
+fn removing_a_drag_target_cancels_the_press_and_discards_queued_motion(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            local visible = true
+            return {build = function()
+                if not visible then
+                    return ui.button { id = "restore", text = "Restore", onClick = function()
+                        visible = true
+                        ui.notify()
+                    end }
+                end
+                return ui.button {
+                    id = "viewer", text = "Orbit", dragStart = "immediate",
+                    onDrag = function(e)
+                        assert(e.phase == "begin", "old gesture delivered to a new mount")
+                        visible = false
+                        ui.notify()
+                    end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let keys = Modifiers::default();
+    cx.simulate_mouse_down(center, MouseButton::Left, keys);
+    cx.simulate_mouse_move(center + point(px(10.), px(0.)), MouseButton::Left, keys);
+    let begin = rx.try_recv().unwrap();
+    let preview = rx.try_recv().unwrap();
+    assert!(matches!(&begin.1, Action::Drag(e) if e.phase == Phase::Begin));
+    assert!(matches!(&preview.1, Action::Drag(e) if e.phase == Phase::Preview));
+    block_on(views.dispatch(&mut instance, begin)).unwrap();
+    cx.run_until_parked();
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    let cancel = rx.try_recv().unwrap();
+    assert!(matches!(&cancel.1, Action::Drag(e) if e.phase == Phase::Cancel));
+    cx.simulate_mouse_up(center, MouseButton::Left, keys);
+    assert!(rx.is_empty());
+    cx.simulate_click(center, keys);
+    block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    block_on(views.dispatch(&mut instance, preview)).unwrap();
+    block_on(views.dispatch(&mut instance, cancel)).unwrap();
+    assert!(rx.is_empty());
 }

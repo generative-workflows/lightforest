@@ -1,33 +1,53 @@
 //! Only owned data crosses to GPUI. Functions stay in the VM.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, ensure};
+use gpui::SharedString;
 
 const MAX_DEPTH: usize = 256;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Generation(pub u32);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MountId(pub u64);
 
-#[derive(Clone, Copy, Debug)]
-pub struct CallbackId(pub usize);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Target {
+    pub key: SharedString,
+    pub mount: MountId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DragStart {
+    Immediate,
+    Threshold,
+}
+
+pub struct Interactions {
+    pub target: Target,
+    pub click: bool,
+    pub drag: Option<DragStart>,
+    pub stop_propagation: bool,
+}
 
 pub enum Node {
     Column(Vec<usize>),
     Grid { columns: u16, children: Vec<usize> },
     Text(String),
-    Button { text: String, on_click: CallbackId },
+    Button { text: String },
 }
 
 pub struct ElementTree {
-    pub generation: Generation,
+    pub interactions: HashMap<usize, Interactions>,
     pub nodes: Vec<Node>,
     pub root: usize,
 }
 
 impl ElementTree {
     /// Bound recursion and avoid expanding shared subtrees exponentially on the UI thread.
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<Vec<bool>> {
         let mut seen = vec![false; self.nodes.len()];
-        validate_node(&self.nodes, self.root, &mut seen, 1)
+        validate_node(&self.nodes, self.root, &mut seen, 1)?;
+        Ok(seen)
     }
 }
 

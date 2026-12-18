@@ -1,5 +1,7 @@
 //! Build views in a thread-local Luau instance and mount them in GPUI.
 
+mod gesture;
+mod mounts;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -10,7 +12,8 @@ use gpui::EntityId;
 use lightforest_runtime::Library;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::tree::{CallbackId, ElementTree, Generation};
+use crate::gesture::DragEvent;
+use crate::tree::{ElementTree, Target};
 
 pub use view::View;
 pub use vm::Views;
@@ -30,12 +33,12 @@ pub struct ViewConnection {
 }
 
 /// Forward to Views::dispatch on the originating VM in emission order.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Event(EntityId, Action);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Action {
-    Click(Generation, CallbackId),
-    Rendered(Generation),
+    Click(Target),
+    Drag(DragEvent),
     Close,
 }

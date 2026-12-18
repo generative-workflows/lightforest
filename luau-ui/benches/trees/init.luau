@@ -18,6 +18,7 @@ local function buttonGrid(size: number): ui.View
         local children = table.create(size - 1) :: {ui.Element}
         for i = 1, size - 1 do
             children[i] = ui.button {
+                id = tostring(i),
                 text = if selected == i then "Selected" else "Select",
                 onClick = function()
                     selected = i
@@ -40,6 +41,7 @@ local function mixedGrid(size: number): ui.View
             children[i] = ui.column {
                 ui.text("Label"),
                 ui.button {
+                    id = tostring(i),
                     text = if selected == i then "Selected" else "Select",
                     onClick = function()
                         selected = i
