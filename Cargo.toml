@@ -7,6 +7,7 @@ anyhow = "1"
 futures-lite = "2"
 gpui = "0.3"
 lightforest-runtime = { path = "../lightforest-runtime/runtime" }
+lightforest-ui = { path = "../lightforest-ui/crates/ui" }
 lightforest-luau-ui = { path = "luau-ui" }
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "macros"] }

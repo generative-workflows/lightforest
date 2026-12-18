@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
-use gpui::SharedString;
+use gpui::{ElementId, SharedString};
+use lightforest_ui::gestures::drag::DragStart;
 
 const MAX_DEPTH: usize = 256;
 
@@ -16,10 +17,10 @@ pub struct Target {
     pub mount: MountId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DragStart {
-    Immediate,
-    Threshold,
+impl Target {
+    pub fn element_id(&self) -> ElementId {
+        ("mount", self.mount.0).into()
+    }
 }
 
 pub struct Interactions {

@@ -1,6 +1,5 @@
 //! Build views in a thread-local Luau instance and mount them in GPUI.
 
-mod gesture;
 mod mounts;
 #[cfg(test)]
 mod tests;
@@ -10,9 +9,9 @@ mod vm;
 
 use gpui::EntityId;
 use lightforest_runtime::Library;
+use lightforest_ui::gestures::drag::DragEvent;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::gesture::DragEvent;
 use crate::tree::{ElementTree, Target};
 
 pub use view::View;
@@ -39,6 +38,6 @@ pub struct Event(EntityId, Action);
 #[derive(Clone)]
 enum Action {
     Click(Target),
-    Drag(DragEvent),
+    Drag(Target, DragEvent),
     Close,
 }

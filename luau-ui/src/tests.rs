@@ -7,10 +7,10 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, point, px,
 };
 use lightforest_runtime::{Instance, InstanceConfig, Runtime};
+use lightforest_ui::gestures::drag::DragPhase;
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
-use crate::gesture::Phase;
 use crate::tree::{ElementTree, Node};
 use crate::{Action, Event, View, ViewConnection, Views, library};
 
@@ -471,8 +471,10 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
                     onClick = function(id) assert(id == "gain") end,
                     onDrag = function(event)
                         assert(event.id == "gain" and event.bounds.width > 0)
-                        assert(event.position.x - event.origin.x == event.delta.x)
+                        assert(event.position.x - event.origin.x == event.displacement.x)
                         assert(snapshot == step)
+                        local phases = {"start", "update", "end", "start", "update", "cancel"}
+                        assert(event.phase == phases[step + 1])
                         step += 1
                         ui.notify()
                     end,
@@ -507,23 +509,23 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
 
     let mut drag = |phase, cx: &mut VisualTestContext| {
         let event = rx.try_recv().unwrap();
-        assert!(matches!(&event.1, Action::Drag(data) if data.phase == phase));
+        assert!(matches!(&event.1, Action::Drag(_, data) if data.phase == phase));
         block_on(views.dispatch(&mut instance, event)).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
     };
     cx.simulate_mouse_down(center, left, keys);
     cx.simulate_mouse_move(outside, left, keys);
-    drag(Phase::Begin, cx);
-    drag(Phase::Preview, cx);
+    drag(DragPhase::Start, cx);
+    drag(DragPhase::Update, cx);
     cx.simulate_mouse_up(center, left, keys);
-    drag(Phase::Commit, cx);
+    drag(DragPhase::End, cx);
     cx.simulate_mouse_down(center, left, keys);
     cx.simulate_mouse_move(outside, left, keys);
-    drag(Phase::Begin, cx);
-    drag(Phase::Preview, cx);
+    drag(DragPhase::Start, cx);
+    drag(DragPhase::Update, cx);
     cx.simulate_keystrokes("escape");
-    drag(Phase::Cancel, cx);
+    drag(DragPhase::Cancel, cx);
     cx.simulate_mouse_up(center, left, keys);
     assert!(rx.is_empty());
     cx.simulate_click(center, keys);
@@ -531,27 +533,32 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn removing_a_drag_target_cancels_the_press_and_discards_queued_motion(cx: &mut TestAppContext) {
+fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     let mut instance = instantiate(
         r#"
         local ui = require("@test/ui")
         return {createView = function()
             local visible = true
             return {build = function()
+                -- The parent stays mounted and would receive the release as a click.
+                local parent = { id = "parent", onClick = error }
                 if not visible then
-                    return ui.button { id = "restore", text = "Restore", onClick = function()
-                        visible = true
-                        ui.notify()
-                    end }
+                    return ui.column({ui.button {
+                        id = "restore", text = "Restore", propagation = "stop",
+                        onClick = function()
+                            visible = true
+                            ui.notify()
+                        end,
+                    }}, parent)
                 end
-                return ui.button {
+                return ui.column({ui.button {
                     id = "viewer", text = "Orbit", dragStart = "immediate",
                     onDrag = function(e)
-                        assert(e.phase == "begin", "old gesture delivered to a new mount")
+                        assert(e.phase == "start", "old gesture delivered to a new mount")
                         visible = false
                         ui.notify()
                     end,
-                }
+                }}, parent)
             end}
         end}
     "#,
@@ -562,20 +569,18 @@ fn removing_a_drag_target_cancels_the_press_and_discards_queued_motion(cx: &mut 
     let keys = Modifiers::default();
     cx.simulate_mouse_down(center, MouseButton::Left, keys);
     cx.simulate_mouse_move(center + point(px(10.), px(0.)), MouseButton::Left, keys);
-    let begin = rx.try_recv().unwrap();
-    let preview = rx.try_recv().unwrap();
-    assert!(matches!(&begin.1, Action::Drag(e) if e.phase == Phase::Begin));
-    assert!(matches!(&preview.1, Action::Drag(e) if e.phase == Phase::Preview));
-    block_on(views.dispatch(&mut instance, begin)).unwrap();
+    let start = rx.try_recv().unwrap();
+    let update = rx.try_recv().unwrap();
+    assert!(matches!(&start.1, Action::Drag(_, e) if e.phase == DragPhase::Start));
+    assert!(matches!(&update.1, Action::Drag(_, e) if e.phase == DragPhase::Update));
+    block_on(views.dispatch(&mut instance, start)).unwrap();
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear(cx));
-    let cancel = rx.try_recv().unwrap();
-    assert!(matches!(&cancel.1, Action::Drag(e) if e.phase == Phase::Cancel));
+    assert!(rx.is_empty());
     cx.simulate_mouse_up(center, MouseButton::Left, keys);
     assert!(rx.is_empty());
     cx.simulate_click(center, keys);
     block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
-    block_on(views.dispatch(&mut instance, preview)).unwrap();
-    block_on(views.dispatch(&mut instance, cancel)).unwrap();
+    block_on(views.dispatch(&mut instance, update)).unwrap();
     assert!(rx.is_empty());
 }

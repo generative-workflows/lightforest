@@ -4110,6 +4110,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "lightforest-runtime",
+ "lightforest-ui",
  "tempfile",
  "tokio",
 ]
@@ -4140,6 +4141,13 @@ dependencies = [
  "futures-util",
  "mlua",
  "tokio-util",
+]
+
+[[package]]
+name = "lightforest-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]

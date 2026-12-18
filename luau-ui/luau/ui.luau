@@ -3,12 +3,13 @@ export type View = { build: () -> Element }
 
 type Point = { x: number, y: number }
 -- Positions are window pixels. Bounds and origin are fixed at press time.
+-- Displacement is position minus origin. Removing the target ends delivery silently.
 export type DragEvent = {
     id: string,
-    phase: "begin" | "preview" | "commit" | "cancel",
+    phase: "start" | "update" | "end" | "cancel",
     origin: Point,
     position: Point,
-    delta: Point,
+    displacement: Point,
     bounds: { x: number, y: number, width: number, height: number },
     modifiers: { shift: boolean, control: boolean, alt: boolean, platform: boolean },
 }

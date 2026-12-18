@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use gpui::EntityId;
+use gpui::{EntityId, Pixels, Point};
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
-    self, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Thread,
+    self, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread, Value,
 };
+use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
 
 use crate::mounts::{Binding, Mounts};
 use crate::tree::{ElementTree, Node};
@@ -248,15 +249,16 @@ impl Views {
                 };
                 invoke(instance, handler, Callback::default(), target.key.as_ref()).await?
             }
-            Action::Drag(event) => {
-                let Some(handler) = live
-                    .mounts
-                    .listeners(&event.target)
-                    .and_then(|l| l.drag.clone())
+            Action::Drag(target, event) => {
+                let Some(handler) = live.mounts.listeners(&target).and_then(|l| l.drag.clone())
                 else {
                     return Ok(());
                 };
-                invoke(instance, handler, Callback::default(), event).await?
+                let drag = LuaDrag {
+                    id: target.key.as_ref(),
+                    event,
+                };
+                invoke(instance, handler, Callback::default(), drag).await?
             }
         };
         if state.notified {
@@ -279,4 +281,46 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
         live.mounts = mounts;
     }
     Ok(())
+}
+
+struct LuaDrag<'a> {
+    id: &'a str,
+    event: DragEvent,
+}
+
+impl IntoLua for LuaDrag<'_> {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
+        let event = self.event;
+        let data = lua.create_table()?;
+        data.set("id", self.id)?;
+        data.set(
+            "phase",
+            match event.phase {
+                DragPhase::Start => "start",
+                DragPhase::Update => "update",
+                DragPhase::End => "end",
+                DragPhase::Cancel => "cancel",
+            },
+        )?;
+        let point = |p: Point<Pixels>| {
+            let t = lua.create_table()?;
+            t.set("x", f32::from(p.x))?;
+            t.set("y", f32::from(p.y))?;
+            mlua::Result::Ok(t)
+        };
+        data.set("origin", point(event.origin)?)?;
+        data.set("position", point(event.position)?)?;
+        data.set("displacement", point(event.displacement())?)?;
+        let bounds = point(event.bounds.origin)?;
+        bounds.set("width", f32::from(event.bounds.size.width))?;
+        bounds.set("height", f32::from(event.bounds.size.height))?;
+        data.set("bounds", bounds)?;
+        let modifiers = lua.create_table()?;
+        modifiers.set("shift", event.modifiers.shift)?;
+        modifiers.set("control", event.modifiers.control)?;
+        modifiers.set("alt", event.modifiers.alt)?;
+        modifiers.set("platform", event.modifiers.platform)?;
+        data.set("modifiers", modifiers)?;
+        Ok(Value::Table(data))
+    }
 }

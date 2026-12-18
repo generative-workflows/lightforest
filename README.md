@@ -1,7 +1,7 @@
 # Lightforest
 
-Keep a checkout of `lightforest-runtime` beside this repository. Cargo uses
-`../lightforest-runtime/runtime` directly.
+Keep checkouts of `lightforest-runtime` and `lightforest-ui` beside this
+repository. Cargo uses both as local path dependencies.
 
 Run the desktop app with `cargo run`. Drag a tab into the other panel to group
 them, or toward an edge to split them. The left sidebar stays pinned.

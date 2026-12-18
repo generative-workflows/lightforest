@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, ensure};
 use gpui::SharedString;
 use lightforest_runtime::mlua::{self, Error, Function, Table, Value};
+use lightforest_ui::gestures::drag::DragStart;
 
-use crate::tree::{DragStart, ElementTree, Interactions, MountId, Target};
+use crate::tree::{ElementTree, Interactions, MountId, Target};
 
 pub struct Listeners {
     pub click: Option<Function>,
