@@ -35,6 +35,8 @@ pub enum Node {
     Grid { columns: u16, children: Vec<usize> },
     Text(String),
     Button { text: String },
+    Dial { value: f32, diameter: Option<f32> },
+    SliderTrack { value: f32, text: Option<String> },
 }
 
 pub struct ElementTree {

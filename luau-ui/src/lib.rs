@@ -21,6 +21,16 @@ pub use vm::Views;
 pub fn library() -> Library {
     Library::new()
         .source("ui", include_str!("../luau/ui.luau"))
+        .source(
+            "ui/internal/types",
+            include_str!("../luau/ui/internal/types.luau"),
+        )
+        .source(
+            "ui/internal/value",
+            include_str!("../luau/ui/internal/value.luau"),
+        )
+        .source("ui/knob", include_str!("../luau/ui/knob.luau"))
+        .source("ui/slider", include_str!("../luau/ui/slider.luau"))
         .native("ui", vm::bindings)
         .initialize(vm::initialize)
 }

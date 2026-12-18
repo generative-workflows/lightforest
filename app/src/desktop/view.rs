@@ -24,6 +24,7 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = Theme::default();
         let [left, right] = [RegionId(1), RegionId(2)];
         let layout = Layout::split(left, Direction::Right, right);
         let regions = [left, right].map(|id| (id, cx.new(|_| Region::default())));
@@ -32,7 +33,7 @@ impl Desktop {
                 .iter()
                 .map(|(_, region)| region.downgrade())
                 .collect();
-            Extensions::install(PathBuf::from(path), targets, cx)
+            Extensions::install(PathBuf::from(path), theme, targets, cx)
                 .inspect_err(|error| {
                     eprintln!("Could not start extension host. {error:#}");
                 })
@@ -42,7 +43,7 @@ impl Desktop {
             cx.observe(extensions, |_, _, cx| cx.notify()).detach();
         }
         Self {
-            theme: Theme::default(),
+            theme,
             navigation: Navigation::default(),
             drags: DragHandle::new(cx),
             space: Space::new(layout, window, cx),

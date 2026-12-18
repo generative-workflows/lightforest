@@ -3173,6 +3173,7 @@ dependencies = [
  "gpui",
  "lightforest-luau-ui",
  "lightforest-runtime",
+ "lightforest-ui",
  "tempfile",
  "tokio",
 ]

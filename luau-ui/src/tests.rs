@@ -6,6 +6,7 @@ use gpui::{
     Context, Entity, EntityId, IntoElement, Modifiers, MouseButton, Pixels, Point, Render,
     TestAppContext, VisualTestContext, Window, point, px,
 };
+use lightforest_runtime::mlua::{AnyUserData, Table};
 use lightforest_runtime::{Instance, InstanceConfig, Runtime};
 use lightforest_ui::gestures::drag::DragPhase;
 use tempfile::tempdir;
@@ -436,7 +437,7 @@ fn interactive_view<'a>(
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
     let (view, connection) = cx.update(|cx| {
-        View::new(cx, move |event| {
+        View::new(Default::default(), cx, move |event| {
             let _ = tx.send(event);
         })
     });
@@ -459,6 +460,7 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
         local ui = require("@test/ui")
         return {createView = function()
             local step = 0
+            local lastGesture
             return {build = function()
                 local snapshot = step
                 if step == 6 then
@@ -471,7 +473,17 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
                     onClick = function(id) assert(id == "gain") end,
                     onDrag = function(event)
                         assert(event.id == "gain" and event.bounds.width > 0)
-                        assert(event.position.x - event.origin.x == event.displacement.x)
+                        assert(type(event.gesture) == "userdata")
+                        if event.phase == "start" then
+                            assert(event.gesture ~= lastGesture)
+                            lastGesture = event.gesture
+                        else
+                            assert(event.gesture == lastGesture)
+                        end
+                        if event.phase == "update" then
+                            assert(event.position.x - event.origin.x == 200)
+                            assert(event.position.y == event.origin.y)
+                        end
                         assert(snapshot == step)
                         local phases = {"start", "update", "end", "start", "update", "cancel"}
                         assert(event.phase == phases[step + 1])
@@ -537,7 +549,8 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     let mut instance = instantiate(
         r#"
         local ui = require("@test/ui")
-        return {createView = function()
+        local keys = setmetatable({}, { __mode = "k" })
+        return {keys = keys, createView = function()
             local visible = true
             return {build = function()
                 -- The parent stays mounted and would receive the release as a click.
@@ -555,6 +568,7 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
                     id = "viewer", text = "Orbit", dragStart = "immediate",
                     onDrag = function(e)
                         assert(e.phase == "start", "old gesture delivered to a new mount")
+                        keys[e.gesture] = true
                         visible = false
                         ui.notify()
                     end,
@@ -574,6 +588,7 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     assert!(matches!(&start.1, Action::Drag(_, e) if e.phase == DragPhase::Start));
     assert!(matches!(&update.1, Action::Drag(_, e) if e.phase == DragPhase::Update));
     block_on(views.dispatch(&mut instance, start)).unwrap();
+    assert_eq!(gesture_count(&instance), 0);
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear(cx));
     assert!(rx.is_empty());
@@ -582,5 +597,221 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     cx.simulate_click(center, keys);
     block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
     block_on(views.dispatch(&mut instance, update)).unwrap();
+    assert!(rx.is_empty());
+}
+
+fn gesture_count(instance: &Instance) -> usize {
+    let keys: Table = instance.exports().get("keys").unwrap();
+    let lua = keys.weak_lua().try_upgrade().unwrap();
+    lua.gc_collect().unwrap();
+    keys.pairs::<AnyUserData, bool>().count()
+}
+
+#[gpui::test]
+fn removing_only_the_drag_listener_releases_the_gesture(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local keys = setmetatable({}, { __mode = "k" })
+        return {keys = keys, createView = function()
+            local function drag(event)
+                keys[event.gesture] = true
+                drag = nil
+                ui.notify()
+            end
+            return {build = function()
+                return ui.button {
+                    id = "same", text = "Drag once", dragStart = "immediate",
+                    onDrag = drag, onClick = error,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    assert_eq!(gesture_count(&instance), 0);
+}
+
+#[gpui::test]
+fn weak_gesture_keys_live_until_release_cancellation_or_view_close(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local keys = setmetatable({}, { __mode = "k" })
+        return {keys = keys, createView = function()
+            return {build = function()
+                return ui.dial {
+                    id = "raw", value = 0.5, dragStart = "immediate",
+                    onDrag = function(event)
+                        if event.phase == "start" then
+                            keys[event.gesture] = true
+                        else
+                            assert(keys[event.gesture])
+                        end
+                        ui.notify()
+                    end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let keys = Modifiers::default();
+    let left = MouseButton::Left;
+    for cancel in [false, true] {
+        cx.simulate_mouse_down(center, left, keys);
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(gesture_count(&instance), 1);
+        if cancel {
+            cx.simulate_keystrokes("escape");
+        }
+        cx.simulate_mouse_up(center, left, keys);
+        let finish = rx.try_recv().unwrap();
+        let expected = if cancel {
+            DragPhase::Cancel
+        } else {
+            DragPhase::End
+        };
+        assert!(matches!(&finish.1, Action::Drag(_, e) if e.phase == expected));
+        block_on(views.dispatch(&mut instance, finish)).unwrap();
+        assert_eq!(gesture_count(&instance), 0);
+    }
+
+    cx.simulate_mouse_down(center, left, keys);
+    let start = rx.try_recv().unwrap();
+    let id = start.0;
+    block_on(views.dispatch(&mut instance, start)).unwrap();
+    assert_eq!(gesture_count(&instance), 1);
+    block_on(views.dispatch(&mut instance, Event(id, Action::Close))).unwrap();
+    assert_eq!(gesture_count(&instance), 0);
+}
+
+#[test]
+fn bare_visuals_do_not_need_ids_and_controls_validate_their_range() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                return {build = function()
+                    assert(not pcall(ui.dial, {value = 0, diameter = 0}))
+                    assert(not pcall(ui.sliderTrack, {value = 0/0}))
+                    assert(not pcall(ui.knob, {value = 1, onChange = error}))
+                    assert(not pcall(ui.slider, {id = "a", value = 1, min = 2, max = 2, onChange = error}))
+                    return ui.column {
+                        ui.dial { value = 0.25, diameter = 48 },
+                        ui.sliderTrack { value = 0.75 },
+                    }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        let tree = view.trees.try_recv()?;
+        assert!(tree.interactions.is_empty());
+        assert!(matches!(
+            tree.nodes[0],
+            Node::Dial {
+                value: 0.25,
+                diameter: Some(48.)
+            }
+        ));
+        assert!(matches!(
+            tree.nodes[1],
+            Node::SliderTrack {
+                value: 0.75,
+                text: None
+            }
+        ));
+        Ok(())
+    })
+}
+
+#[gpui::test]
+fn knob_and_slider_share_a_luau_value_through_rebuilds(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local log = {}
+        return {log = log, createView = function()
+            local gain = 0
+            return {build = function()
+                local snapshot = gain
+                local function change(event)
+                    assert(snapshot == gain, "expected the latest callback")
+                    gain = event.value
+                    table.insert(log, {event.id, event.phase, gain})
+                    ui.notify()
+                end
+                return ui.column {
+                    ui.knob { id = "knob", value = gain, min = -50, max = 50, diameter = 48, onChange = change },
+                    ui.slider { id = "slider", value = gain, min = -50, max = 50, onChange = change },
+                }
+            end}
+        end}
+    "#).unwrap();
+    let log: Table = instance.exports().get("log").unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let left = MouseButton::Left;
+    let keys = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..keys
+    };
+    let control = Modifiers {
+        control: true,
+        ..keys
+    };
+    let knob = center - point(px(34.), px(16.));
+    let slider = center + point(px(0.), px(24.));
+    let mut step = 0;
+    let mut check = |cx: &mut VisualTestContext, id: &str, phase: &str, expected: f64| {
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        step += 1;
+        let entry: Table = log.get(step).unwrap();
+        assert_eq!(entry.get::<String>(1).unwrap(), id);
+        assert_eq!(entry.get::<String>(2).unwrap(), phase);
+        let actual: f64 = entry.get(3).unwrap();
+        assert!(
+            (actual - expected).abs() < 0.001,
+            "step {step}: {actual} != {expected}"
+        );
+    };
+
+    cx.simulate_mouse_down(knob, left, keys);
+    check(cx, "knob", "start", 0.);
+    let up = knob - point(px(0.), px(30.));
+    cx.simulate_mouse_move(up, left, keys);
+    check(cx, "knob", "update", 20.);
+    let right = up + point(px(30.), px(0.));
+    cx.simulate_mouse_move(right, left, shift);
+    check(cx, "knob", "update", 22.);
+    cx.simulate_mouse_move(right + point(px(3.), px(0.)), left, control);
+    check(cx, "knob", "update", 20.);
+    cx.simulate_mouse_move(right, left, keys);
+    check(cx, "knob", "update", 22.);
+    cx.simulate_mouse_up(right, left, keys);
+    check(cx, "knob", "end", 22.);
+
+    cx.simulate_mouse_down(slider, left, keys);
+    check(cx, "slider", "start", 22.);
+    cx.simulate_mouse_move(slider + point(px(116.), px(0.)), left, keys);
+    check(cx, "slider", "update", 50.);
+    cx.simulate_mouse_move(slider - point(px(29.), px(0.)), left, keys);
+    check(cx, "slider", "update", -3.);
+    cx.simulate_keystrokes("escape");
+    check(cx, "slider", "cancel", 22.);
+    cx.simulate_mouse_up(slider, left, keys);
     assert!(rx.is_empty());
 }

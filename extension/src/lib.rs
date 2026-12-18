@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use gpui::{App, Entity};
 use lightforest_runtime::Runtime;
+use lightforest_ui::theme::Theme;
 
 use crate::executor::{Executor, WorkerHandle};
 use crate::worker::Message;
@@ -49,9 +50,9 @@ pub struct Extension {
 
 impl Extension {
     /// Mount immediately. The worker supplies the first tree asynchronously.
-    pub fn create_view(&self, cx: &mut App) -> Result<Entity<View>> {
+    pub fn create_view(&self, theme: Theme, cx: &mut App) -> Result<Entity<View>> {
         let sender = self.worker.sender();
-        let (view, connection) = View::new(cx, move |event| {
+        let (view, connection) = View::new(theme, cx, move |event| {
             // Events from a view can outlive its extension.
             let _ = sender.send(Message::Ui(event));
         });

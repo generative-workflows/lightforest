@@ -9,6 +9,7 @@ futures-lite.workspace = true
 gpui.workspace = true
 lightforest-luau-ui.workspace = true
 lightforest-runtime.workspace = true
+lightforest-ui.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

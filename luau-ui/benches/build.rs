@@ -28,7 +28,8 @@ fn main() -> Result<()> {
                     || {
                         // Drain the previous entity's tasks outside the measurement.
                         app.run_until_parked();
-                        let (entity, connection) = app.update(|cx| View::new(cx, |_| {}));
+                        let (entity, connection) =
+                            app.update(|cx| View::new(Default::default(), cx, |_| {}));
                         (entity, connection, view.clone(), Views::new())
                     },
                     |(entity, connection, view, mut views)| {

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use gpui::{App, AppContext, Context, Entity, KeyBinding, Task, WeakEntity, actions};
 use lightforest_extension::{Extension, ExtensionHost};
+use lightforest_ui::theme::Theme;
 
 use crate::region::Region;
 
@@ -14,6 +15,7 @@ actions!(lightforest, [ReloadExtension]);
 /// uses its source directory as identity and mounts a view in each region.
 pub struct Extensions {
     host: Rc<ExtensionHost>,
+    theme: Theme,
     running: BTreeMap<PathBuf, Extension>,
     pending: Option<Task<()>>,
 }
@@ -21,6 +23,7 @@ pub struct Extensions {
 impl Extensions {
     pub fn install(
         path: PathBuf,
+        theme: Theme,
         regions: Vec<WeakEntity<Region>>,
         cx: &mut App,
     ) -> Result<Entity<Self>> {
@@ -28,6 +31,7 @@ impl Extensions {
         let extensions = cx.new(|cx| {
             let mut extensions = Self {
                 host,
+                theme,
                 running: BTreeMap::new(),
                 pending: None,
             };
@@ -53,7 +57,7 @@ impl Extensions {
         self.pending = Some(cx.spawn(async move |extensions, cx| {
             let result = host.start(&path).await.and_then(|extension| {
                 extensions.update(cx, |extensions, cx| {
-                    mount_views(&extension, &regions, cx)?;
+                    mount_views(&extension, extensions.theme, &regions, cx)?;
                     extensions.running.insert(path.clone(), extension);
                     cx.notify();
                     Ok(())
@@ -66,11 +70,16 @@ impl Extensions {
     }
 }
 
-fn mount_views(extension: &Extension, regions: &[WeakEntity<Region>], cx: &mut App) -> Result<()> {
+fn mount_views(
+    extension: &Extension,
+    theme: Theme,
+    regions: &[WeakEntity<Region>],
+    cx: &mut App,
+) -> Result<()> {
     // Queue every request before replacing any mounted view.
     let mut mounts = Vec::new();
     for region in regions.iter().filter_map(WeakEntity::upgrade) {
-        mounts.push((region, extension.create_view(cx)?));
+        mounts.push((region, extension.create_view(theme, cx)?));
     }
     for (region, view) in mounts {
         region.update(cx, |region, cx| region.mount(view, cx));

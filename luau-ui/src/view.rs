@@ -1,9 +1,11 @@
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EntityId, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Task,
-    Window, div, rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Entity, EntityId,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, rgb,
 };
+use lightforest_ui::components::{dial, slider_track};
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
+use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
 use crate::tree::{ElementTree, Node};
@@ -11,6 +13,7 @@ use crate::{Action, Event, ViewConnection};
 
 pub struct View {
     id: EntityId,
+    theme: Theme,
     tree: Option<ElementTree>,
     drags: DragHandle,
     send: Box<dyn Fn(Event)>,
@@ -19,10 +22,15 @@ pub struct View {
 
 impl View {
     /// The entity can be mounted immediately, before its first tree arrives.
-    pub fn new(cx: &mut App, on_event: impl Fn(Event) + 'static) -> (Entity<Self>, ViewConnection) {
+    pub fn new(
+        theme: Theme,
+        cx: &mut App,
+        on_event: impl Fn(Event) + 'static,
+    ) -> (Entity<Self>, ViewConnection) {
         let (trees, mut incoming) = mpsc::unbounded_channel::<ElementTree>();
         let view = cx.new(|cx: &mut Context<Self>| Self {
             id: cx.entity_id(),
+            theme,
             tree: None,
             drags: DragHandle::new(cx),
             send: Box::new(on_event),
@@ -95,6 +103,7 @@ impl View {
     fn render_node(&self, tree: &ElementTree, index: usize, cx: &Context<Self>) -> AnyElement {
         let render_child = |&child| self.render_node(tree, child, cx);
         let interactions = tree.interactions.get(&index);
+        let draggable = interactions.is_some_and(|i| i.drag.is_some());
         let element = div();
         let element = match &tree.nodes[index] {
             Node::Column(children) => element
@@ -106,6 +115,14 @@ impl View {
                 .grid_cols(*columns)
                 .children(children.iter().map(render_child)),
             Node::Text(text) => element.child(text.clone()),
+            Node::Dial { value, diameter } => {
+                let diameter = diameter.map(px).unwrap_or(self.theme.control_height);
+                dial(&self.theme, *value, diameter)
+                    .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown))
+            }
+            Node::SliderTrack { value, text } => slider_track(&self.theme, *value)
+                .children(text.clone())
+                .when(draggable, |el| el.cursor(CursorStyle::ResizeLeftRight)),
             Node::Button { text } => element
                 .cursor_pointer()
                 .px_4()

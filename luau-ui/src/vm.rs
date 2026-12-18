@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use gpui::{EntityId, Pixels, Point};
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
-    self, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread, Value,
+    self, AnyUserData, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread,
+    Value,
 };
 use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
 
@@ -139,6 +140,14 @@ fn construct(
     active.state.push(node, props)
 }
 
+fn fraction(props: &Table) -> mlua::Result<f32> {
+    let value: f32 = props.raw_get("value")?;
+    if !value.is_finite() {
+        return Err(Error::runtime("expected a finite value"));
+    }
+    Ok(value.clamp(0., 1.))
+}
+
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
     ui.set(
@@ -152,6 +161,25 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         lua.create_function(|lua, props: Table| {
             let text = props.raw_get("text")?;
             construct(lua, Some(props), |_| Ok(Node::Button { text }))
+        })?,
+    )?;
+    ui.set(
+        "dial",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            let diameter: Option<f32> = props.raw_get("diameter")?;
+            if diameter.is_some_and(|d| !d.is_finite() || d <= 0.) {
+                return Err(Error::runtime("expected a positive finite dial diameter"));
+            }
+            construct(lua, Some(props), |_| Ok(Node::Dial { value, diameter }))
+        })?,
+    )?;
+    ui.set(
+        "sliderTrack",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            let text = props.raw_get("text")?;
+            construct(lua, Some(props), |_| Ok(Node::SliderTrack { value, text }))
         })?,
     )?;
     ui.set(
@@ -243,18 +271,17 @@ impl Views {
                 return Ok(());
             }
             Action::Click(target) => {
-                let Some(handler) = live.mounts.listeners(&target).and_then(|l| l.click.clone())
-                else {
+                let Some(handler) = live.mounts.click(&target) else {
                     return Ok(());
                 };
                 invoke(instance, handler, Callback::default(), target.key.as_ref()).await?
             }
             Action::Drag(target, event) => {
-                let Some(handler) = live.mounts.listeners(&target).and_then(|l| l.drag.clone())
-                else {
+                let Some((handler, gesture)) = live.mounts.drag(&target, event.phase)? else {
                     return Ok(());
                 };
                 let drag = LuaDrag {
+                    gesture,
                     id: target.key.as_ref(),
                     event,
                 };
@@ -284,6 +311,7 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
 }
 
 struct LuaDrag<'a> {
+    gesture: AnyUserData,
     id: &'a str,
     event: DragEvent,
 }
@@ -293,6 +321,7 @@ impl IntoLua for LuaDrag<'_> {
         let event = self.event;
         let data = lua.create_table()?;
         data.set("id", self.id)?;
+        data.set("gesture", self.gesture)?;
         data.set(
             "phase",
             match event.phase {
@@ -310,7 +339,6 @@ impl IntoLua for LuaDrag<'_> {
         };
         data.set("origin", point(event.origin)?)?;
         data.set("position", point(event.position)?)?;
-        data.set("displacement", point(event.displacement())?)?;
         let bounds = point(event.bounds.origin)?;
         bounds.set("width", f32::from(event.bounds.size.width))?;
         bounds.set("height", f32::from(event.bounds.size.height))?;
