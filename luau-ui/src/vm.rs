@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use gpui::EntityId;
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{self, Error, FromLuaMulti, Function, Lua, Table, Thread};
@@ -27,20 +27,35 @@ impl Build {
         Ok(u64::from(self.generation.0) * STRIDE + index)
     }
 
-    fn finish(self, handle: f64) -> Result<(ElementTree, Vec<Function>)> {
+    fn index(&self, handle: f64) -> mlua::Result<usize> {
         let index = handle - f64::from(self.generation.0) * STRIDE as f64;
-        ensure!(
-            index.fract() == 0.0 && index >= 0.0 && index < self.nodes.len() as f64,
-            "expected an element from the current build"
-        );
-        Ok((
-            ElementTree {
-                generation: self.generation,
-                nodes: self.nodes,
-                root: index as usize,
-            },
-            self.callbacks,
-        ))
+        if index.fract() != 0.0 || index < 0.0 || index >= self.nodes.len() as f64 {
+            return Err(Error::runtime("expected an element from the current build"));
+        }
+        Ok(index as usize)
+    }
+
+    fn children(&self, table: Table) -> mlua::Result<Vec<usize>> {
+        let mut children = Vec::with_capacity(table.raw_len().min(self.nodes.len()));
+        table.for_each(|key: f64, handle| {
+            if key != (children.len() + 1) as f64 {
+                return Err(Error::runtime("expected a dense array of children"));
+            }
+            children.push(self.index(handle)?);
+            Ok(())
+        })?;
+        Ok(children)
+    }
+
+    fn finish(self, handle: f64) -> Result<(ElementTree, Vec<Function>)> {
+        let root = self.index(handle)?;
+        let tree = ElementTree {
+            generation: self.generation,
+            nodes: self.nodes,
+            root,
+        };
+        tree.validate()?;
+        Ok((tree, self.callbacks))
     }
 }
 
@@ -98,12 +113,12 @@ async fn invoke<T: 'static, R: FromLuaMulti>(
     Ok((active.context("UI call did not enter")?.state, value))
 }
 
-fn construct(lua: &Lua, node: impl FnOnce(&mut Build) -> Node) -> mlua::Result<u64> {
+fn construct(lua: &Lua, node: impl FnOnce(&mut Build) -> mlua::Result<Node>) -> mlua::Result<u64> {
     let mut active = lua
         .app_data_mut::<Active<Build>>()
         .filter(|active| active.thread == lua.current_thread())
         .ok_or_else(|| Error::runtime("elements can only be created during build"))?;
-    let node = node(&mut active.state);
+    let node = node(&mut active.state)?;
     active.state.push(node)
 }
 
@@ -111,7 +126,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
     ui.set(
         "text",
-        lua.create_function(|lua, text: String| construct(lua, |_| Node::Text(text)))?,
+        lua.create_function(|lua, text: String| construct(lua, |_| Ok(Node::Text(text))))?,
     )?;
     ui.set(
         "button",
@@ -119,7 +134,29 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
             construct(lua, |build| {
                 let on_click = CallbackId(build.callbacks.len());
                 build.callbacks.push(callback);
-                Node::Button { text, on_click }
+                Ok(Node::Button { text, on_click })
+            })
+        })?,
+    )?;
+    ui.set(
+        "column",
+        lua.create_function(|lua, children: Table| {
+            construct(lua, |build| Ok(Node::Column(build.children(children)?)))
+        })?,
+    )?;
+    ui.set(
+        "grid",
+        lua.create_function(|lua, (columns, children): (f64, Table)| {
+            if columns.fract() != 0.0 || !(1.0..=f64::from(u16::MAX)).contains(&columns) {
+                return Err(Error::runtime(
+                    "expected a positive integer column count up to 65535",
+                ));
+            }
+            construct(lua, |build| {
+                Ok(Node::Grid {
+                    columns: columns as u16,
+                    children: build.children(children)?,
+                })
             })
         })?,
     )?;

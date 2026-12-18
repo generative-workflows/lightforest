@@ -10,5 +10,11 @@ lightforest-runtime.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 futures-lite.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+
+[[bench]]
+name = "build"
+harness = false

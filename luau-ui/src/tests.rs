@@ -167,3 +167,145 @@ fn notify_only_applies_to_the_invoking_callback() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                local selected = "none"
+                local function button(name)
+                    return ui.button {
+                        text = name,
+                        onClick = function() selected = name; ui.notify() end,
+                    }
+                end
+                return {build = function()
+                    local last = button("last")
+                    return ui.grid {
+                        columns = 2,
+                        children = { ui.column { ui.text(selected), button("first") }, last },
+                    }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut mount = Mount::new(1, &mut instance, &mut views).await?;
+        let tree = mount.trees.try_recv()?;
+        let Node::Grid {
+            columns: 2,
+            children,
+        } = &tree.nodes[tree.root]
+        else {
+            panic!("expected two-column grid");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(&tree.nodes[children[1]], Node::Button {text, ..} if text == "last"));
+        let Node::Column(column) = &tree.nodes[children[0]] else {
+            panic!("expected a column in the first cell");
+        };
+        let Node::Button { on_click, .. } = &tree.nodes[column[1]] else {
+            panic!("expected nested button");
+        };
+        let click = Event(mount.id, Action::Click(tree.generation, *on_click));
+        views.dispatch(&mut instance, click).await?;
+        let updated = mount.trees.try_recv()?;
+        assert!(
+            updated
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Node::Text(text) if text == "first"))
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn containers_reject_invalid_children_and_grid_sizes() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            local old
+            return {createView = function()
+                return {build = function()
+                    local child = ui.text("child")
+                    assert(not pcall(ui.grid, { columns = 0, children = {} }))
+                    assert(not pcall(ui.grid, { columns = 1.5, children = {} }))
+                    assert(not pcall(ui.column, { [2] = child }))
+                    if old then
+                        return ui.column { old }
+                    end
+                    old = child
+                    return ui.column { child }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let _first = Mount::new(1, &mut instance, &mut views).await?;
+        let error = Mount::new(2, &mut instance, &mut views)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("current build"));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_subtree_cannot_be_repeated() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                return {build = function()
+                    local item = ui.text("child")
+                    return ui.column { item, item }
+                end}
+            end}
+        "#,
+        )?;
+        let error = Mount::new(1, &mut instance, &mut Views::new())
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("only appear once"));
+        Ok(())
+    })
+}
+
+#[test]
+fn nesting_accepts_256_levels_and_rejects_257() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            local depth = 255
+            return {createView = function()
+                depth += 1
+                return {build = function()
+                    local item = ui.text("leaf")
+                    for i = 2, depth do
+                        item = ui.column { item }
+                    end
+                    return item
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut allowed = Mount::new(1, &mut instance, &mut views).await?;
+        assert_eq!(allowed.trees.try_recv()?.nodes.len(), 256);
+        let error = Mount::new(2, &mut instance, &mut views)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("exceeds 256 levels"));
+        Ok(())
+    })
+}

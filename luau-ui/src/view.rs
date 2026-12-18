@@ -1,6 +1,6 @@
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, div, rgb,
+    AnyElement, App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, rgb,
 };
 use tokio::sync::mpsc;
 
@@ -56,7 +56,12 @@ impl Drop for View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = div().size_full().flex().items_center().justify_center();
+        let content = div()
+            .id(("luau-view", self.id))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center();
         let Some(tree) = &self.tree else {
             return content;
         };
@@ -73,25 +78,39 @@ impl Render for View {
             });
         }
 
-        match tree.nodes.get(tree.root) {
-            Some(Node::Text(text)) => content.child(text.clone()),
-            Some(Node::Button { text, on_click }) => {
-                let click = Event(self.id, Action::Click(generation, *on_click));
-                content.child(
-                    div()
-                        .id(("button", self.id.as_u64()))
-                        .cursor_pointer()
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .bg(rgb(0x365c50))
-                        .text_color(rgb(0xffffff))
-                        .hover(|style| style.bg(rgb(0x447666)))
-                        .child(text.clone())
-                        .on_click(cx.listener(move |view, _, _, _| (view.send)(click))),
-                )
-            }
-            None => content,
+        content.child(render_node(tree, tree.root, cx))
+    }
+}
+
+fn render_node(tree: &ElementTree, index: usize, cx: &Context<View>) -> AnyElement {
+    let render_child = |&child| render_node(tree, child, cx);
+    match tree.nodes.get(index) {
+        Some(Node::Column(children)) => div()
+            .flex()
+            .flex_col()
+            .children(children.iter().map(render_child))
+            .into_any_element(),
+        Some(Node::Grid { columns, children }) => div()
+            .grid()
+            .grid_cols(*columns)
+            .children(children.iter().map(render_child))
+            .into_any_element(),
+        Some(Node::Text(text)) => div().child(text.clone()).into_any_element(),
+        Some(Node::Button { text, on_click }) => {
+            let click = Event(cx.entity_id(), Action::Click(tree.generation, *on_click));
+            div()
+                .id(("button", index))
+                .cursor_pointer()
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(0x365c50))
+                .text_color(rgb(0xffffff))
+                .hover(|style| style.bg(rgb(0x447666)))
+                .child(text.clone())
+                .on_click(cx.listener(move |view, _, _, _| (view.send)(click)))
+                .into_any_element()
         }
+        None => div().into_any_element(),
     }
 }
