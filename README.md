@@ -1,9 +1,7 @@
 # Lightforest
 
 Keep a checkout of `lightforest-runtime` beside this repository. Cargo uses
-`../lightforest-runtime/runtime` directly. On Linux, GPUI's X11 backend
-requires the XKB Common X11 development library (`libxkbcommon-x11-dev` on Debian
-and Ubuntu).
+`../lightforest-runtime/runtime` directly.
 
 Run the desktop app with `cargo run`. Drag a tab into the other panel to group
 them, or toward an edge to split them. The left sidebar stays pinned.
