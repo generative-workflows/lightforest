@@ -1,0 +1,41 @@
+//! Build views in a thread-local Luau instance and mount them in GPUI.
+
+#[cfg(test)]
+mod tests;
+mod tree;
+mod view;
+mod vm;
+
+use gpui::EntityId;
+use lightforest_runtime::Library;
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::tree::{CallbackId, ElementTree, Generation};
+
+pub use view::View;
+pub use vm::Views;
+
+/// Register under a host-chosen namespace. Scripts import @namespace/ui.
+pub fn library() -> Library {
+    Library::new()
+        .source("ui", include_str!("../luau/ui.luau"))
+        .native("ui", vm::bindings)
+        .initialize(vm::initialize)
+}
+
+/// Send the endpoint returned by View::new to Views::attach on the VM thread.
+pub struct ViewConnection {
+    id: EntityId,
+    trees: UnboundedSender<ElementTree>,
+}
+
+/// Forward to Views::dispatch on the originating VM in emission order.
+#[derive(Clone, Copy)]
+pub struct Event(EntityId, Action);
+
+#[derive(Clone, Copy)]
+enum Action {
+    Click(Generation, CallbackId),
+    Rendered(Generation),
+    Close,
+}

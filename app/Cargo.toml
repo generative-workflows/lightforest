@@ -1,0 +1,10 @@
+[package]
+name = "lightforest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui-kit = "1"
+lightforest-extension = { path = "../extension" }
