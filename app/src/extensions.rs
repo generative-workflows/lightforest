@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -14,7 +14,7 @@ actions!(lightforest, [ReloadExtension]);
 /// uses its source directory as identity and mounts a view in each region.
 pub struct Extensions {
     host: Rc<ExtensionHost>,
-    running: HashMap<PathBuf, Extension>,
+    running: BTreeMap<PathBuf, Extension>,
     pending: Option<Task<()>>,
 }
 
@@ -28,7 +28,7 @@ impl Extensions {
         let extensions = cx.new(|cx| {
             let mut extensions = Self {
                 host,
-                running: HashMap::new(),
+                running: BTreeMap::new(),
                 pending: None,
             };
             extensions.load(path.clone(), regions.clone(), cx);
@@ -44,6 +44,10 @@ impl Extensions {
         Ok(extensions)
     }
 
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.running.keys().map(PathBuf::as_path)
+    }
+
     fn load(&mut self, path: PathBuf, regions: Vec<WeakEntity<Region>>, cx: &mut Context<Self>) {
         let host = self.host.clone();
         self.pending = Some(cx.spawn(async move |extensions, cx| {
@@ -51,6 +55,7 @@ impl Extensions {
                 extensions.update(cx, |extensions, cx| {
                     mount_views(&extension, &regions, cx)?;
                     extensions.running.insert(path.clone(), extension);
+                    cx.notify();
                     Ok(())
                 })?
             });
