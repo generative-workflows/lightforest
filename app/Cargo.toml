@@ -6,5 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
-gpui-kit = "1"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
+lightforest-ui.workspace = true
+lightforest-workspace.workspace = true
 lightforest-extension = { path = "../extension" }

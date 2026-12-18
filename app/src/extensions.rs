@@ -6,12 +6,12 @@ use anyhow::Result;
 use gpui::{App, AppContext, Context, Entity, KeyBinding, Task, WeakEntity, actions};
 use lightforest_extension::{Extension, ExtensionHost};
 
-use crate::regions::Region;
+use crate::region::Region;
 
 actions!(lightforest, [ReloadExtension]);
 
 /// The app decides which module owns each mounted region. For now the demo
-/// uses its source directory as identity and mounts a view in each open tab.
+/// uses its source directory as identity and mounts a view in each region.
 pub struct Extensions {
     host: Rc<ExtensionHost>,
     running: HashMap<PathBuf, Extension>,

@@ -1,16 +1,20 @@
+mod desktop;
 mod extensions;
-mod regions;
-mod workspace;
+mod region;
 
 use gpui::{AppContext, WindowOptions};
-use gpui_kit::assets::Assets;
+use lightforest_ui::fonts;
 
-use workspace::Workspace;
+use desktop::Desktop;
 
 /// Run the Lightforest desktop application.
 pub fn run() {
-    gpui_kit::application().with_assets(Assets).run(|cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(|cx| {
+        if let Err(error) = cx.text_system().add_fonts(fonts()) {
+            eprintln!("Cannot load Lightforest fonts. {error:#}");
+            cx.quit();
+            return;
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -18,9 +22,9 @@ pub fn run() {
         })
         .detach();
 
-        let window = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let window = cx.open_window(WindowOptions::default(), |window, cx| {
             window.set_window_title("Lightforest");
-            cx.new(|cx| Workspace::new(window, cx))
+            cx.new(|cx| Desktop::new(window, cx))
         });
         cx.spawn(async move |cx| match window.await {
             Ok(_) => cx.update(|cx| cx.activate(true)),

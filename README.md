@@ -3,9 +3,10 @@
 Keep checkouts of `lightforest-runtime` and `lightforest-ui` beside this
 repository. Cargo uses both as local path dependencies.
 
-Run the desktop app with `cargo run`. Drag a tab into the other panel to group
-them, or toward an edge to split them. The left sidebar stays pinned.
-Restarting restores the initial layout.
+Run the desktop app with `cargo run`. Drag the divider to resize both regions.
+Drag the top grip onto the other region to swap, or near its edge to split.
+Hold Alt (Option on macOS) and Shift while dragging inside a region to detach
+and resize it. Drag its grip to move it. Escape cancels a drag.
 
 ## Try an extension
 
@@ -15,8 +16,8 @@ From the workspace root, run
 LIGHTFOREST_EXTENSION=extension/examples/01-counter cargo run
 ```
 
-The two tabs share one Luau VM. Each call to `createView()` allocates a private
-counter. Click a button to increment it, or use the tab menu to close a view.
+The two regions share one Luau VM. Each call to `createView()` allocates a private
+counter. Click a button to increment it. Moving a region preserves its counter.
 
 Edit `extension/examples/01-counter/init.luau` and press **Ctrl+R** to start a
 fresh instance. A load or initialization error leaves the current extension
@@ -26,7 +27,7 @@ build leaves that region empty and logs the error to stderr.
 
 ## Workspace
 
-- `app/` owns the GPUI main thread, dock layout, and running extensions.
+- `app/` owns the GPUI main thread, regions, and running extensions.
   The example uses the source directory as the extension identity.
 - `extension/` shares a runtime across instances and starts one thread per
   instance. Dropping an extension requests shutdown. Its views can outlive it.
