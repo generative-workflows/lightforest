@@ -47,6 +47,23 @@ export type ScrollEvent = types.ScrollEvent
 ]]
 export type Interactions = types.Interactions
 
+--[[ Dimensions are in pixels. "full" uses the parent's entire dimension. ]]
+export type Length = types.Length
+
+--[[
+    In a row or column, a positive weight shares the remaining space with
+    other flexible children. "auto" grows or shrinks from the natural size.
+    "none" keeps the requested size.
+]]
+export type Flex = types.Flex
+export type Layout = types.Layout
+export type Insets = types.Insets
+export type Positioned = types.Positioned
+export type Columns = types.Columns
+type Layers = { read [number]: Element | Positioned }
+export type Props = types.Props
+export type ScrollProps = types.ScrollProps
+
 export type ProgressProps = types.ProgressProps
 export type LevelMeterProps = types.LevelMeterProps
 export type MediaPlaceholderProps = types.MediaPlaceholderProps
@@ -79,23 +96,26 @@ export type ButtonProps = Interactions & { text: string }
 export type GridProps = types.GridProps
 
 type Native = {
-    column: ({Element}, Interactions?) -> Element,
+    row: ({Element}, Props?) -> Element,
+    column: ({Element}, Props?) -> Element,
+    scroll: ({Element}, ScrollProps) -> Element,
+    stack: (Layers, Props?) -> Element,
     grid: (GridProps) -> Element,
-    text: (string, Interactions?) -> Element,
-    title: (string, Interactions?) -> Element,
-    label: (string, Interactions?) -> Element,
-    caption: (string, Interactions?) -> Element,
-    navigationMessage: (string, Interactions?) -> Element,
-    navigationStatus: (string, Interactions?) -> Element,
-    sigil: (number, Interactions?) -> Element,
-    icon: (Icon, number?) -> Element,
-    elapsedTime: (number, Interactions?) -> Element,
+    text: (string, Props?) -> Element,
+    title: (string, Props?) -> Element,
+    label: (string, Props?) -> Element,
+    caption: (string, Props?) -> Element,
+    navigationMessage: (string, Props?) -> Element,
+    navigationStatus: (string, Props?) -> Element,
+    sigil: (number, Props?) -> Element,
+    icon: (Icon, number?, Layout?) -> Element,
+    elapsedTime: (number, Props?) -> Element,
     mediaPlaceholder: (MediaPlaceholderProps) -> Element,
-    rule: (Interactions?) -> Element,
+    rule: (Props?) -> Element,
     progress: (ProgressProps) -> Element,
     levelMeter: (LevelMeterProps) -> Element,
-    sparkbars: ({number}, Interactions?) -> Element,
-    sparkline: ({number}, Interactions?) -> Element,
+    sparkbars: ({number}, Props?) -> Element,
+    sparkline: ({number}, Props?) -> Element,
     button: (ButtonProps) -> Element,
     dial: (DialProps) -> Element,
     labeledDial: (LabeledDialProps) -> Element,
@@ -115,48 +135,48 @@ function ui.stopEvent<T>(handler: (T) -> ()): types.Stopped<(T) -> ()>
 end
 
 --[[ Creates text for the current build. ]]
-function ui.text(text: string, interactions: Interactions?): Element
-    return native.text(text, interactions)
+function ui.text(text: string, props: Props?): Element
+    return native.text(text, props)
 end
 
 --[[ Creates a single-line title that truncates to fit. ]]
-function ui.title(text: string, interactions: Interactions?): Element
-    return native.title(text, interactions)
+function ui.title(text: string, props: Props?): Element
+    return native.title(text, props)
 end
 
 --[[ Names a control or displays its value on one line. ]]
-function ui.label(text: string, interactions: Interactions?): Element
-    return native.label(text, interactions)
+function ui.label(text: string, props: Props?): Element
+    return native.label(text, props)
 end
 
 --[[ Shows secondary details in muted monospace text. ]]
-function ui.caption(text: string, interactions: Interactions?): Element
-    return native.caption(text, interactions)
+function ui.caption(text: string, props: Props?): Element
+    return native.caption(text, props)
 end
 
 --[[ Shows a single empty or loading row in a navigation list. ]]
-function ui.navigationMessage(text: string, interactions: Interactions?): Element
-    return native.navigationMessage(text, interactions)
+function ui.navigationMessage(text: string, props: Props?): Element
+    return native.navigationMessage(text, props)
 end
 
 --[[ Shows a monospaced status line below a navigation list. ]]
-function ui.navigationStatus(text: string, interactions: Interactions?): Element
-    return native.navigationStatus(text, interactions)
+function ui.navigationStatus(text: string, props: Props?): Element
+    return native.navigationStatus(text, props)
 end
 
 --[[ Draws the Lightforest mark at the requested visible size in pixels. ]]
-function ui.sigil(size: number, interactions: Interactions?): Element
-    return native.sigil(size, interactions)
+function ui.sigil(size: number, props: Props?): Element
+    return native.sigil(size, props)
 end
 
 --[[ Draws an icon from @extension/icons. Size defaults to half the theme's control height. ]]
-function ui.icon(glyph: Icon, size: number?): Element
-    return native.icon(glyph, size)
+function ui.icon(glyph: Icon, size: number?, layout: Layout?): Element
+    return native.icon(glyph, size, layout)
 end
 
 --[[ Shows elapsed whole minutes and seconds, such as 1:05. ]]
-function ui.elapsedTime(seconds: number, interactions: Interactions?): Element
-    return native.elapsedTime(seconds, interactions)
+function ui.elapsedTime(seconds: number, props: Props?): Element
+    return native.elapsedTime(seconds, props)
 end
 
 --[[ Fills the available canvas with an empty, loading or error message and its icon. ]]
@@ -165,8 +185,8 @@ function ui.mediaPlaceholder(props: MediaPlaceholderProps): Element
 end
 
 --[[ Draws a one-pixel divider across the available width. ]]
-function ui.rule(interactions: Interactions?): Element
-    return native.rule(interactions)
+function ui.rule(props: Props?): Element
+    return native.rule(props)
 end
 
 --[[ Draws a thin progress bar with value clamped to 0–1. ]]
@@ -180,13 +200,13 @@ function ui.levelMeter(props: LevelMeterProps): Element
 end
 
 --[[ Fills the available area with normalized bars. Each pixel column keeps its highest sample. ]]
-function ui.sparkbars(values: {number}, interactions: Interactions?): Element
-    return native.sparkbars(values, interactions)
+function ui.sparkbars(values: {number}, props: Props?): Element
+    return native.sparkbars(values, props)
 end
 
 --[[ Draws a normalized trace in the available area. Non-finite samples leave gaps. ]]
-function ui.sparkline(values: {number}, interactions: Interactions?): Element
-    return native.sparkline(values, interactions)
+function ui.sparkline(values: {number}, props: Props?): Element
+    return native.sparkline(values, props)
 end
 
 --[[ Creates a keyed button. A shared click handler receives the button ID. ]]
@@ -241,12 +261,44 @@ function ui.slider(props: SliderProps): Element
     return slider(ui.sliderTrack, props)
 end
 
---[[ Stacks the supplied elements vertically in order. ]]
-function ui.column(children: {Element}, interactions: Interactions?): Element
-    return native.column(children, interactions)
+--[[ Arranges children horizontally, centered vertically. ]]
+function ui.row(children: {Element}, props: Props?): Element
+    return native.row(children, props)
 end
 
---[[ Arranges the children in rows with a fixed number of columns. ]]
+--[[ Stacks the supplied elements vertically in order. ]]
+function ui.column(children: {Element}, props: Props?): Element
+    return native.column(children, props)
+end
+
+--[[
+    A bounded viewport that scrolls overflowing content on either axis.
+    Give it a stable ID. Use flex = "none" on children that should keep their size.
+    Attach drag listeners to children. The viewport accepts clicks and scrolls.
+]]
+function ui.scroll(children: {Element}, props: ScrollProps): Element
+    return native.scroll(children, props)
+end
+
+--[[
+    Position a child inside a stack using pixel offsets from its edges.
+    Opposing offsets stretch the child to fill the space between them.
+]]
+function ui.positioned(child: Element, insets: Insets): Positioned
+    return { child = child, insets = insets }
+end
+
+--[[ Layers children in order, with later children painted on top. ]]
+function ui.stack(children: Layers, props: Props?): Element
+    return native.stack(children, props)
+end
+
+--[[ Fit as many equal columns as the grid's width permits, down to one. ]]
+function ui.autoFit(minWidth: number): Columns
+    return { minWidth = minWidth }
+end
+
+--[[ Arrange children in a fixed column count or use ui.autoFit in a bounded grid. ]]
 function ui.grid(props: GridProps): Element
     return native.grid(props)
 end

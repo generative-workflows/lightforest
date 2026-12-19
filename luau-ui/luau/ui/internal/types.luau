@@ -40,16 +40,29 @@ export type ScrollEvent = {
 export type Stopped<T> = { read handler: T, read propagation: "stop" }
 type Listener<T> = T | Stopped<T>
 
-export type Interactions = {
-    id: string,
+type Listeners<Id> = {
+    read id: Id,
     onClick: Listener<(id: string) -> ()>?,
     onScroll: Listener<(event: ScrollEvent) -> ()>?,
+}
+
+type Drag = {
     onDrag: ((event: DragEvent) -> ())?,
     dragStart: ("immediate" | "threshold")?,
 }
 
-type Static = { read onClick: nil, read onScroll: nil, read onDrag: nil }
-type Grid = { columns: number, children: {Element} }
+export type Length = number | "full"
+export type Flex = number | "auto" | "none"
+export type Layout = { read width: Length?, read height: Length?, read flex: Flex? }
+export type Insets = { top: number?, right: number?, bottom: number?, left: number? }
+export type Positioned = { read child: Element, read insets: Insets }
+export type Columns = number | { read minWidth: number }
+
+export type ScrollProps = Layout & Listeners<string>
+export type Interactions = Layout & Listeners<string> & Drag
+export type Props = Layout & Listeners<string?> & Drag
+
+type Grid = { columns: Columns, children: {Element} }
 type Dial = { value: number, diameter: number? }
 type DialText = { label: string, readout: string }
 type LabeledDial = DialText & { value: number }
@@ -57,13 +70,13 @@ type Track = { value: number, readout: string? }
 type Progress = { value: number }
 type LevelMeter = { value: number, peak: number?, readout: string }
 type MediaPlaceholder = { status: "empty" | "loading" | "error", text: string }
-export type GridProps = (Grid & Interactions) | (Grid & Static)
-export type MediaPlaceholderProps = (MediaPlaceholder & Interactions) | (MediaPlaceholder & Static)
-export type ProgressProps = (Progress & Interactions) | (Progress & Static)
-export type LevelMeterProps = (LevelMeter & Interactions) | (LevelMeter & Static)
-export type DialProps = (Dial & Interactions) | (Dial & Static)
-export type LabeledDialProps = (LabeledDial & Interactions) | (LabeledDial & Static)
-export type SliderTrackProps = (Track & Interactions) | (Track & Static)
+export type GridProps = Grid & Props
+export type MediaPlaceholderProps = MediaPlaceholder & Props
+export type ProgressProps = Progress & Props
+export type LevelMeterProps = LevelMeter & Props
+export type DialProps = Dial & Props
+export type LabeledDialProps = LabeledDial & Props
+export type SliderTrackProps = Track & Props
 
 export type ValueEvent = {
     id: string,
@@ -71,7 +84,7 @@ export type ValueEvent = {
     value: number,
 }
 
-export type ValueProps = {
+export type ValueProps = Layout & {
     id: string,
     value: number,
     min: number?,

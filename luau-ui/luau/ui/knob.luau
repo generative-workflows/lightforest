@@ -11,6 +11,9 @@ local function plain(dial: (types.DialProps) -> types.Element, props: types.Knob
     local fraction, onDrag = value.bind(props, movement)
     return dial {
         id = props.id,
+        width = props.width,
+        height = props.height,
+        flex = props.flex,
         value = fraction,
         diameter = props.diameter,
         dragStart = "immediate",
@@ -25,6 +28,9 @@ local function labeled(
     local fraction, onDrag = value.bind(props, movement)
     return labeledDial {
         id = props.id,
+        width = props.width,
+        height = props.height,
+        flex = props.flex,
         label = props.label,
         readout = props.readout,
         value = fraction,

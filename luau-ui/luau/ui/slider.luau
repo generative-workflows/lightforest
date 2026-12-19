@@ -10,6 +10,9 @@ local function slider(track: (types.SliderTrackProps) -> types.Element, props: t
     local fraction, onDrag = value.bind(props, movement)
     return track {
         id = props.id,
+        width = props.width,
+        height = props.height,
+        flex = props.flex,
         value = fraction,
         readout = props.readout,
         dragStart = "immediate",

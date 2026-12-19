@@ -3,19 +3,21 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use gpui::{
-    Bounds, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+    Bounds, DefiniteLength, Edges, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchPhase, px, relative,
 };
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
-    self, AnyUserData, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread,
-    UserDataRef, Value,
+    self, AnyUserData, Error, FromLua, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table,
+    Thread, UserDataRef, Value,
 };
 use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
+use lightforest_ui::layout::Columns;
 
 use crate::icons::IconValue;
 use crate::mounts::{Binding, Mounts};
-use crate::tree::{ElementTree, Node};
+use crate::tree::{ElementTree, Flex, Layer, Layout, Node};
 use crate::{Action, Event, ViewConnection};
 
 // Keep the handle exactly representable as a Luau number (32 + 20 bits).
@@ -27,6 +29,7 @@ struct BuildId(u32);
 struct Build {
     id: BuildId,
     nodes: Vec<Node>,
+    layouts: HashMap<usize, Layout>,
     bindings: Vec<(usize, Binding)>,
 }
 
@@ -36,9 +39,14 @@ impl Build {
         if index >= STRIDE {
             return Err(Error::runtime("too many elements in one build"));
         }
-        if let Some(props) = props
-            && let Some(binding) = Binding::read(&props)?
-        {
+        let (layout, binding) = match props {
+            Some(props) => (layout(&props)?, Binding::read(&props)?),
+            None => (Layout::default(), None),
+        };
+        if layout != Layout::default() {
+            self.layouts.insert(self.nodes.len(), layout);
+        }
+        if let Some(binding) = binding {
             self.bindings.push((self.nodes.len(), binding));
         }
         self.nodes.push(node);
@@ -53,22 +61,56 @@ impl Build {
         Ok(index as usize)
     }
 
-    fn children(&self, table: Table) -> mlua::Result<Vec<usize>> {
+    fn children<T: FromLua, U>(
+        &self,
+        table: Table,
+        read: impl Fn(T) -> mlua::Result<U>,
+    ) -> mlua::Result<Vec<U>> {
         let mut children = Vec::with_capacity(table.raw_len().min(self.nodes.len()));
-        table.for_each(|key: f64, handle| {
-            if key != (children.len() + 1) as f64 {
+        table.for_each(|key: Value, item| {
+            if key.as_usize() != Some(children.len() + 1) {
                 return Err(Error::runtime("expected a dense array of children"));
             }
-            children.push(self.index(handle)?);
+            children.push(read(item)?);
             Ok(())
         })?;
         Ok(children)
+    }
+
+    fn layer(&self, value: Value) -> mlua::Result<Layer> {
+        let (handle, insets) = match value {
+            Value::Table(layer) => {
+                let insets: Table = layer.raw_get("insets")?;
+                let edge = |key| -> mlua::Result<Option<Pixels>> {
+                    match insets.raw_get::<Value>(key)? {
+                        Value::Nil => Ok(None),
+                        value => Ok(Some(px(finite(value, key)?))),
+                    }
+                };
+                let edges = Edges {
+                    top: edge("top")?,
+                    right: edge("right")?,
+                    bottom: edge("bottom")?,
+                    left: edge("left")?,
+                };
+                (layer.raw_get("child")?, Some(edges))
+            }
+            value => (
+                number(value).ok_or_else(|| Error::runtime("expected a stack child"))?,
+                None,
+            ),
+        };
+        Ok(Layer {
+            child: self.index(handle)?,
+            insets,
+        })
     }
 
     fn finish(self, handle: f64, current: &Mounts) -> Result<(ElementTree, Mounts)> {
         let root = self.index(handle)?;
         let mut tree = ElementTree {
             interactions: HashMap::with_capacity(self.bindings.len()),
+            layouts: self.layouts,
             nodes: self.nodes,
             root,
         };
@@ -145,6 +187,73 @@ fn construct(
     active.state.push(node, props)
 }
 
+fn number(value: Value) -> Option<f64> {
+    match value {
+        Value::Integer(n) => Some(n as f64),
+        Value::Number(n) => Some(n),
+        _ => None,
+    }
+}
+
+fn finite(value: Value, key: &str) -> mlua::Result<f32> {
+    number(value)
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| Error::runtime(format!("expected a finite number for {key}")))
+}
+
+fn columns(value: Value) -> mlua::Result<Columns> {
+    if let Value::Table(props) = value {
+        let min_width = finite(props.raw_get("minWidth")?, "minWidth")?;
+        if min_width <= 0. {
+            return Err(Error::runtime("expected a positive minWidth"));
+        }
+        return Ok(Columns::AutoFit {
+            min_width: px(min_width),
+        });
+    }
+    let count = number(value)
+        .filter(|n| n.fract() == 0. && (1.0..=f64::from(u16::MAX)).contains(n))
+        .ok_or_else(|| {
+            Error::runtime("expected a positive column count or ui.autoFit(minWidth)")
+        })?;
+    Ok(Columns::Fixed(count as u16))
+}
+
+fn length(props: &Table, key: &str) -> mlua::Result<Option<DefiniteLength>> {
+    match props.raw_get::<Value>(key)? {
+        Value::Nil => Ok(None),
+        Value::String(s) if s == "full" => Ok(Some(relative(1.))),
+        value => {
+            let pixels = finite(value, key)?;
+            if pixels < 0. {
+                return Err(Error::runtime(format!("expected nonnegative {key}")));
+            }
+            Ok(Some(px(pixels).into()))
+        }
+    }
+}
+
+fn layout(props: &Table) -> mlua::Result<Layout> {
+    let flex = match props.raw_get::<Value>("flex")? {
+        Value::Nil => None,
+        Value::String(s) if s == "auto" => Some(Flex::Auto),
+        Value::String(s) if s == "none" => Some(Flex::None),
+        value => {
+            let weight = finite(value, "flex")?;
+            if weight <= 0. {
+                return Err(Error::runtime("expected a positive flex weight"));
+            }
+            Some(Flex::Weight(weight))
+        }
+    };
+    Ok(Layout {
+        width: length(props, "width")?,
+        height: length(props, "height")?,
+        flex,
+    })
+}
+
 fn fraction(props: &Table) -> mlua::Result<f32> {
     let value: f32 = props.raw_get("value")?;
     if !value.is_finite() {
@@ -192,11 +301,16 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     ui.set(
         "icon",
         lua.create_function(
-            |lua, (glyph, size): (UserDataRef<IconValue>, Option<f32>)| {
+            |lua, (glyph, size, props): (UserDataRef<IconValue>, Option<f32>, Option<Table>)| {
                 if size.is_some_and(|s| !s.is_finite() || s <= 0.) {
                     return Err(Error::runtime("expected a positive finite icon size"));
                 }
-                construct(lua, None, |_| {
+                if let Some(layout) = &props
+                    && !layout.raw_get::<Value>("id")?.is_nil()
+                {
+                    return Err(Error::runtime("ui.icon accepts layout properties only"));
+                }
+                construct(lua, props, |_| {
                     Ok(Node::Icon {
                         glyph: *glyph,
                         size,
@@ -315,28 +429,48 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
             })
         })?,
     )?;
+    let container = |node: fn(Vec<usize>) -> Node| {
+        lua.create_function(move |lua, (children, props): (Table, Option<Table>)| {
+            construct(lua, props, |build| {
+                Ok(node(build.children(children, |h| build.index(h))?))
+            })
+        })
+    };
+    ui.set("row", container(Node::Row)?)?;
+    ui.set("column", container(Node::Column)?)?;
     ui.set(
-        "column",
+        "scroll",
+        lua.create_function(|lua, (children, props): (Table, Table)| {
+            if props.raw_get::<Value>("id")?.is_nil() {
+                return Err(Error::runtime("scroll requires a nonempty string id"));
+            }
+            if !props.raw_get::<Value>("onDrag")?.is_nil() {
+                return Err(Error::runtime("attach onDrag to a child of ui.scroll"));
+            }
+            construct(lua, Some(props), |build| {
+                Ok(Node::Scroll(build.children(children, |h| build.index(h))?))
+            })
+        })?,
+    )?;
+    ui.set(
+        "stack",
         lua.create_function(|lua, (children, props): (Table, Option<Table>)| {
             construct(lua, props, |build| {
-                Ok(Node::Column(build.children(children)?))
+                Ok(Node::Stack(
+                    build.children(children, |child| build.layer(child))?,
+                ))
             })
         })?,
     )?;
     ui.set(
         "grid",
         lua.create_function(|lua, props: Table| {
-            let columns: f64 = props.raw_get("columns")?;
+            let columns = columns(props.raw_get("columns")?)?;
             let children = props.raw_get("children")?;
-            if columns.fract() != 0.0 || !(1.0..=f64::from(u16::MAX)).contains(&columns) {
-                return Err(Error::runtime(
-                    "expected a positive integer column count up to 65535",
-                ));
-            }
             construct(lua, Some(props), |build| {
                 Ok(Node::Grid {
-                    columns: columns as u16,
-                    children: build.children(children)?,
+                    columns,
+                    children: build.children(children, |h| build.index(h))?,
                 })
             })
         })?,
@@ -444,6 +578,7 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
     let build = Build {
         id: *id,
         nodes: Vec::new(),
+        layouts: HashMap::new(),
         bindings: Vec::new(),
     };
     let (build, handle) = invoke(instance, live.view.raw_get("build")?, build, ()).await?;

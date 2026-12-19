@@ -1,7 +1,8 @@
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Entity, EntityId,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollEvent, ScrollHandle,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Edges, Entity, EntityId,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, ScrollHandle,
+    Stateful, StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder,
+    px, rgb,
 };
 use lightforest_ui::components::{
     caption, dial, elapsed_time, label, labeled_dial, level_meter, media_placeholder,
@@ -10,11 +11,44 @@ use lightforest_ui::components::{
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
 use lightforest_ui::icons::icon;
+use lightforest_ui::layout::{column, grid, row, scroll, stack};
 use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
-use crate::tree::{ElementTree, Node, Propagation};
+use crate::tree::{ElementTree, Flex, Interactions, Layout, Node, Propagation};
 use crate::{Action, Event, ViewConnection};
+
+impl Layout {
+    fn apply<E: Styled + FluentBuilder>(
+        self,
+        element: E,
+        insets: Option<&Edges<Option<Pixels>>>,
+    ) -> E {
+        let mut element = element
+            .when_some(self.width, |el, width| el.w(width))
+            .when_some(self.height, |el, height| el.h(height));
+        if let Some(edges) = insets {
+            element = element
+                .absolute()
+                .when_some(edges.top, |el, offset| el.top(offset))
+                .when_some(edges.right, |el, offset| el.right(offset))
+                .when_some(edges.bottom, |el, offset| el.bottom(offset))
+                .when_some(edges.left, |el, offset| el.left(offset));
+            if edges.left.is_some() && edges.right.is_some() {
+                element = element.w(auto());
+            }
+            if edges.top.is_some() && edges.bottom.is_some() {
+                element = element.h(auto());
+            }
+        }
+        match self.flex {
+            Some(Flex::Weight(weight)) => element.flex_1().flex_grow(weight),
+            Some(Flex::Auto) => element.flex_auto(),
+            Some(Flex::None) => element.flex_none(),
+            None => element,
+        }
+    }
+}
 
 pub struct View {
     id: EntityId,
@@ -79,7 +113,7 @@ impl Drop for View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = div()
             .id(("luau-view", self.id))
             .size_full()
@@ -96,7 +130,7 @@ impl Render for View {
         } else {
             content
         };
-        content.child(self.render_node(tree, tree.root, cx))
+        content.child(self.render_node(tree, tree.root, None, window, cx))
     }
 }
 
@@ -105,21 +139,38 @@ impl View {
         (self.send)(Event(self.id, action));
     }
 
-    fn render_node(&self, tree: &ElementTree, index: usize, cx: &Context<Self>) -> AnyElement {
-        let render_child = |&child| self.render_node(tree, child, cx);
+    fn render_node(
+        &self,
+        tree: &ElementTree,
+        index: usize,
+        insets: Option<&Edges<Option<Pixels>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let render_child = |&child| self.render_node(tree, child, None, window, cx);
         let interactions = tree.interactions.get(&index);
+        let layout = tree.layouts.get(&index).copied().unwrap_or_default();
         let draggable = interactions.is_some_and(|i| i.drag.is_some());
-        let element = div();
-        let element = match &tree.nodes[index] {
-            Node::Column(children) => element
-                .flex()
-                .flex_col()
-                .children(children.iter().map(render_child)),
-            Node::Grid { columns, children } => element
-                .grid()
-                .grid_cols(*columns)
-                .children(children.iter().map(render_child)),
-            Node::Text(text) => element.child(text.clone()),
+        let node = &tree.nodes[index];
+        let element = match node {
+            Node::Row(children) => row().children(children.iter().map(render_child)),
+            Node::Column(children) => column().children(children.iter().map(render_child)),
+            Node::Scroll(children) => {
+                let props = interactions.expect("scroll requires an ID at build time");
+                let children = children.iter().map(render_child);
+                let element = scroll(props.target.element_id()).children(children);
+                let element = layout.apply(element, insets);
+                return self.attach_listeners(element, node, props, window, cx);
+            }
+            Node::Grid { columns, children } => grid(*columns)
+                .children(children.iter().map(render_child))
+                .into_div(),
+            Node::Stack(layers) => stack()
+                .children(layers.iter().map(|layer| {
+                    self.render_node(tree, layer.child, layer.insets.as_ref(), window, cx)
+                }))
+                .into_div(),
+            Node::Text(text) => div().child(text.clone()),
             Node::Title(text) => title(&self.theme, text.clone()),
             Node::Label(text) => label(&self.theme, text.clone()),
             Node::Caption(text) => caption(&self.theme, text.clone()),
@@ -127,10 +178,10 @@ impl View {
             Node::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
             Node::Sigil(size) => sigil(&self.theme, px(*size)),
             Node::Icon { glyph, size } => {
-                return icon(*glyph)
+                let icon = icon(*glyph)
                     .size(size.map(px).unwrap_or(self.theme.control_height * 0.5))
-                    .text_color(self.theme.foreground)
-                    .into_any_element();
+                    .text_color(self.theme.foreground);
+                return layout.apply(icon, insets).into_any_element();
             }
             Node::ElapsedTime(seconds) => elapsed_time(&self.theme, *seconds),
             Node::MediaPlaceholder { status, text } => {
@@ -159,7 +210,7 @@ impl View {
             Node::SliderTrack { value, readout } => slider_track(&self.theme, *value)
                 .children(readout.clone())
                 .when(draggable, |el| el.cursor(CursorStyle::ResizeLeftRight)),
-            Node::Button { text } => element
+            Node::Button { text } => div()
                 .cursor_pointer()
                 .px_4()
                 .py_2()
@@ -169,10 +220,22 @@ impl View {
                 .hover(|style| style.bg(rgb(0x447666)))
                 .child(text.clone()),
         };
+        let element = layout.apply(element, insets);
         let Some(props) = interactions else {
             return element.into_any_element();
         };
-        let mut element = element.id(props.target.element_id());
+        let element = element.id(props.target.element_id());
+        self.attach_listeners(element, node, props, window, cx)
+    }
+
+    fn attach_listeners(
+        &self,
+        mut element: Stateful<Div>,
+        node: &Node,
+        props: &Interactions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Some(start) = props.drag {
             let target = props.target.clone();
             element = element.on_drag_gesture(
@@ -195,21 +258,25 @@ impl View {
                 view.dispatch(Action::Click(target.clone()));
             }));
         }
-        if let Some(propagation) = props.scroll {
-            let target = props.target.clone();
-            let handle = ScrollHandle::new();
-            element = element.track_scroll(&handle).on_scroll(cx.listener(
-                move |view, event: &ScrollEvent, _, cx| {
-                    if propagation == Propagation::Stop {
-                        cx.stop_propagation();
-                    }
-                    view.dispatch(Action::Scroll(
-                        target.clone(),
-                        handle.bounds(),
-                        event.clone(),
-                    ));
-                },
-            ));
+        if matches!(node, Node::Scroll(_)) || props.scroll.is_some() {
+            let handle =
+                window.use_keyed_state(props.target.element_id(), cx, |_, _| ScrollHandle::new());
+            let handle = handle.read(cx).clone();
+            element = element.track_scroll(&handle);
+            if let Some(propagation) = props.scroll {
+                let target = props.target.clone();
+                element =
+                    element.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                        if propagation == Propagation::Stop {
+                            cx.stop_propagation();
+                        }
+                        view.dispatch(Action::Scroll(
+                            target.clone(),
+                            handle.bounds(),
+                            event.clone(),
+                        ));
+                    }));
+            }
         }
         element.into_any_element()
     }

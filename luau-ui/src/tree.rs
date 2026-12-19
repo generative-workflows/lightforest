@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use gpui::{ElementId, SharedString};
+use gpui::{DefiniteLength, Edges, ElementId, Pixels, SharedString};
 use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::DragStart;
+use lightforest_ui::layout::Columns;
 
 use crate::icons::IconValue;
 
@@ -40,10 +41,32 @@ pub struct Interactions {
     pub scroll: Option<Propagation>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Flex {
+    Auto,
+    None,
+    Weight(f32),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Layout {
+    pub width: Option<DefiniteLength>,
+    pub height: Option<DefiniteLength>,
+    pub flex: Option<Flex>,
+}
+
+pub struct Layer {
+    pub child: usize,
+    pub insets: Option<Edges<Option<Pixels>>>,
+}
+
 pub enum Node {
+    Row(Vec<usize>),
     Column(Vec<usize>),
+    Scroll(Vec<usize>),
+    Stack(Vec<Layer>),
     Grid {
-        columns: u16,
+        columns: Columns,
         children: Vec<usize>,
     },
     Text(String),
@@ -91,6 +114,7 @@ pub enum Node {
 
 pub struct ElementTree {
     pub interactions: HashMap<usize, Interactions>,
+    pub layouts: HashMap<usize, Layout>,
     pub nodes: Vec<Node>,
     pub root: usize,
 }
@@ -112,10 +136,13 @@ fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) 
     let visited = seen.get_mut(index).context("invalid child index")?;
     ensure!(!*visited, "an element can only appear once in a tree");
     *visited = true;
-    if let Some(Node::Column(children) | Node::Grid { children, .. }) = nodes.get(index) {
-        for &child in children {
-            validate_node(nodes, child, seen, depth + 1)?;
-        }
+    let visit = |child| validate_node(nodes, child, seen, depth + 1);
+    match &nodes[index] {
+        Node::Row(children)
+        | Node::Column(children)
+        | Node::Scroll(children)
+        | Node::Grid { children, .. } => children.iter().copied().try_for_each(visit),
+        Node::Stack(layers) => layers.iter().map(|layer| layer.child).try_for_each(visit),
+        _ => Ok(()),
     }
-    Ok(())
 }

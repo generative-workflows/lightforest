@@ -12,11 +12,12 @@ use lightforest_runtime::{Instance, InstanceConfig, Runtime};
 use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::DragPhase;
 use lightforest_ui::icons::{Icon, Lightforest, Tabler};
+use lightforest_ui::layout::Columns;
 use lightforest_ui::theme::Theme;
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
-use crate::tree::{ElementTree, Node};
+use crate::tree::{ElementTree, Flex, Node};
 use crate::{Action, Event, View, ViewConnection, Views, library};
 
 fn instantiate(source: &str) -> Result<Instance> {
@@ -197,7 +198,7 @@ fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
         let mut mount = Mount::new(1, &mut instance, &mut views).await?;
         let tree = mount.trees.try_recv()?;
         let Node::Grid {
-            columns: 2,
+            columns: Columns::Fixed(2),
             children,
         } = &tree.nodes[tree.root]
         else {
@@ -222,7 +223,7 @@ fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
 }
 
 #[test]
-fn containers_reject_invalid_children_and_grid_sizes() -> Result<()> {
+fn layout_rejects_invalid_dimensions_children_and_scroll_targets() -> Result<()> {
     block_on(async {
         let mut instance = instantiate(
             r#"
@@ -233,12 +234,24 @@ fn containers_reject_invalid_children_and_grid_sizes() -> Result<()> {
                     local child = ui.text("child")
                     assert(not pcall(ui.grid, { columns = 0, children = {} }))
                     assert(not pcall(ui.grid, { columns = 1.5, children = {} }))
+                    assert(not pcall(ui.grid, { columns = ui.autoFit(0), children = {} }))
+                    assert(not pcall(ui.grid, { columns = ui.autoFit(math.huge), children = {} }))
+                    assert(not pcall(ui.label, "test", { width = -1 }))
+                    assert(not pcall(ui.column, {}, { height = 0/0 }))
+                    assert(not pcall(ui.rule, { flex = 0 }))
+                    assert(not pcall(ui.rule, { flex = "full" }))
+                    assert(not pcall(ui.scroll, {}))
+                    assert(not pcall(ui.scroll, {}, {}))
+                    assert(not pcall(ui.scroll, {}, { id = "" }))
+                    assert(not pcall(ui.scroll, {}, { id = "list", onDrag = function() end }))
+                    assert(not pcall(ui.row, { ui.positioned(child, { top = 8 }) }))
+                    assert(not pcall(ui.stack, { ui.positioned(child, { top = math.huge }) }))
                     assert(not pcall(ui.column, { [2] = child }))
                     if old then
                         return ui.column { old }
                     end
                     old = child
-                    return ui.column { child }
+                    return ui.scroll({child}, { id = "list" })
                 end}
             end}
         "#,
@@ -263,7 +276,7 @@ fn a_subtree_cannot_be_repeated() -> Result<()> {
             return {createView = function()
                 return {build = function()
                     local item = ui.text("child")
-                    return ui.column { item, item }
+                    return ui.column { item, ui.stack { ui.positioned(item, { top = 0 }) } }
                 end}
             end}
         "#,
@@ -458,6 +471,154 @@ fn interactive_view<'a>(
         point(size.width * 0.5, size.height * 0.5)
     });
     (cx, rx, center)
+}
+
+#[gpui::test]
+fn scroll_keeps_its_offset_and_viewport_bounds_after_rebuild(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local log = {}
+        local function click(id) table.insert(log, id) end
+        local function scroll(event)
+            assert(event.id == "list")
+            assert(event.bounds.width == 120 and event.bounds.height == 60)
+            assert(event.position.y - event.bounds.y == 30)
+            table.insert(log, "scroll")
+            ui.notify()
+        end
+        return {log = log, createView = function()
+            return {build = function()
+                local rows = {}
+                for i = 1, 4 do
+                    rows[i] = ui.rule {
+                        id = tostring(i), height = 60, onClick = click,
+                        onDrag = function(event)
+                            assert(event.origin.y - event.bounds.y == 30)
+                            table.insert(log, event.phase .. event.id)
+                        end,
+                    }
+                end
+                return ui.scroll(rows, {
+                    id = "list", width = 120, height = 60, onScroll = scroll,
+                })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    for _ in 0..2 {
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            ..Default::default()
+        });
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(center, Modifiers::default());
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    }
+    let moved = center + point(px(5.), px(0.));
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(center, left, Modifiers::default());
+    cx.simulate_mouse_move(moved, left, Modifiers::default());
+    cx.simulate_mouse_up(moved, left, Modifiers::default());
+    while let Ok(event) = rx.try_recv() {
+        block_on(views.dispatch(&mut instance, event)).unwrap();
+    }
+    let log: Vec<String> = instance.exports().get("log").unwrap();
+    assert_eq!(
+        log,
+        ["scroll", "2", "scroll", "3", "start3", "update3", "end3"]
+    );
+}
+
+#[gpui::test]
+fn stack_places_overlays_relative_to_the_grid_inside_a_row(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local log = {}
+        local function click(id) table.insert(log, id) end
+        return {log = log, createView = function()
+            return {build = function()
+                local function cell(id)
+                    return ui.text(id, { id = id, onClick = click, width = "full", height = "full" })
+                end
+                local grid = ui.grid {
+                    columns = ui.autoFit(120),
+                    children = {cell("a"), cell("b"), cell("c"), cell("d")},
+                }
+                local badge = ui.rule({ id = "badge", width = 20, height = 20, onClick = ui.stopEvent(click) })
+                local bar = ui.rule({ id = "bar", height = 10, onClick = ui.stopEvent(click) })
+                return ui.row({
+                    ui.rule({ width = 60 }),
+                    ui.stack({
+                        grid,
+                        ui.positioned(badge, { top = 8, right = 8 }),
+                        ui.positioned(bar, { bottom = 0, left = 10, right = 10 }),
+                    }, { width = 240, height = 100 }),
+                })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let origin = center - point(px(90.), px(50.));
+    for (x, y) in [
+        (30., 20.),
+        (150., 20.),
+        (30., 80.),
+        (220., 15.),
+        (12., 95.),
+        (235., 95.),
+    ] {
+        cx.simulate_click(origin + point(px(x), px(y)), Modifiers::default());
+        while let Ok(event) = rx.try_recv() {
+            block_on(views.dispatch(&mut instance, event)).unwrap();
+        }
+    }
+    let log: Vec<String> = instance.exports().get("log").unwrap();
+    assert_eq!(log, ["a", "b", "c", "badge", "bar", "d"]);
+}
+
+#[gpui::test]
+fn row_splits_remaining_width_between_leaves(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            return {build = function()
+                return ui.row({
+                    ui.rule({ width = 60, height = "full", flex = "none" }),
+                    ui.progress { value = 0, height = "full", flex = 2 },
+                    ui.progress { value = 0, height = "full", flex = 1 },
+                }, { width = 360, height = 80 })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, _, _) = interactive_view(cx, &mut instance, &mut views);
+    let theme = Theme::default();
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let sizes: Vec<_> = quads
+        .iter()
+        .filter(|q| q.background == theme.border.into() || q.background == theme.control.into())
+        .map(|q| {
+            (
+                q.bounds.size.width.as_f32() / scale,
+                q.bounds.size.height.as_f32() / scale,
+            )
+        })
+        .collect();
+    assert_eq!(sizes, [(60., 80.), (200., 80.), (100., 80.)]);
 }
 
 #[gpui::test]
@@ -918,6 +1079,33 @@ fn charts_snapshot_dense_samples_and_preserve_gaps() -> Result<()> {
 }
 
 #[test]
+fn icons_and_composed_controls_keep_their_layout() -> Result<()> {
+    let tree = build_once(
+        r#"
+        local icons = require("@test/icons")
+        local function change() end
+        return ui.row {
+            ui.icon(icons.tabler.play, nil, { width = 24, height = 24 }),
+            ui.knob { id = "a", value = 0, onChange = change, flex = "none" },
+            ui.labeledKnob {
+                id = "b", label = "Gain", readout = "0", value = 0, onChange = change,
+                width = 80, flex = "auto",
+            },
+            ui.slider { id = "c", value = 0, onChange = change, height = 32, flex = 2 },
+        }
+    "#,
+    )?;
+    assert_eq!(tree.layouts[&0].width, Some(px(24.).into()));
+    assert_eq!(tree.layouts[&0].height, Some(px(24.).into()));
+    assert!(matches!(tree.layouts[&1].flex, Some(Flex::None)));
+    assert_eq!(tree.layouts[&2].width, Some(px(80.).into()));
+    assert!(matches!(tree.layouts[&2].flex, Some(Flex::Auto)));
+    assert_eq!(tree.layouts[&3].height, Some(px(32.).into()));
+    assert!(matches!(tree.layouts[&3].flex, Some(Flex::Weight(2.))));
+    Ok(())
+}
+
+#[test]
 fn icon_sets_are_frozen_and_reusable() -> Result<()> {
     build_once(
         r#"
@@ -934,6 +1122,7 @@ fn icon_sets_are_frozen_and_reusable() -> Result<()> {
         assert(not pcall(ui.icon, icons.tabler.missing))
         assert(not pcall(ui.icon, play, -1))
         assert(not pcall(ui.icon, play, 0/0))
+        assert(not pcall(ui.icon, play, nil, {id = "play", onClick = function() end}))
         return ui.column { ui.icon(play), ui.icon(play, 20) }
     "#,
     )?;
