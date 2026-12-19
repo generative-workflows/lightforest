@@ -1,6 +1,7 @@
 export type Element = number
 
 export type Gesture = userdata
+export type Icon = typeof(newproxy())
 
 type Point = { x: number, y: number }
 export type DragEvent = {
@@ -21,9 +22,18 @@ export type Interactions = {
     propagation: ("bubble" | "stop")?,
 }
 type Dial = { value: number, diameter: number? }
-type Track = { value: number, text: string? }
+type DialText = { label: string, readout: string }
+type LabeledDial = DialText & { value: number }
+type Track = { value: number, readout: string? }
 type Static = { read onClick: nil, read onDrag: nil }
+type Progress = { value: number }
+type LevelMeter = { value: number, peak: number?, readout: string }
+type MediaPlaceholder = { status: "empty" | "loading" | "error", text: string }
+export type MediaPlaceholderProps = (MediaPlaceholder & Interactions) | (MediaPlaceholder & Static)
+export type ProgressProps = (Progress & Interactions) | (Progress & Static)
+export type LevelMeterProps = (LevelMeter & Interactions) | (LevelMeter & Static)
 export type DialProps = (Dial & Interactions) | (Dial & Static)
+export type LabeledDialProps = (LabeledDial & Interactions) | (LabeledDial & Static)
 export type SliderTrackProps = (Track & Interactions) | (Track & Static)
 
 export type ValueEvent = {
@@ -42,6 +52,7 @@ export type ValueProps = {
 }
 
 export type KnobProps = ValueProps & { diameter: number? }
-export type SliderProps = ValueProps & { text: string? }
+export type LabeledKnobProps = ValueProps & DialText
+export type SliderProps = ValueProps & { readout: string? }
 
 return table.freeze({})

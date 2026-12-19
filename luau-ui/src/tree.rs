@@ -1,10 +1,14 @@
 //! Only owned data crosses to GPUI. Functions stay in the VM.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use gpui::{ElementId, SharedString};
+use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::DragStart;
+
+use crate::icons::IconValue;
 
 const MAX_DEPTH: usize = 256;
 
@@ -32,11 +36,51 @@ pub struct Interactions {
 
 pub enum Node {
     Column(Vec<usize>),
-    Grid { columns: u16, children: Vec<usize> },
+    Grid {
+        columns: u16,
+        children: Vec<usize>,
+    },
     Text(String),
-    Button { text: String },
-    Dial { value: f32, diameter: Option<f32> },
-    SliderTrack { value: f32, text: Option<String> },
+    Title(String),
+    Label(String),
+    Caption(String),
+    NavigationMessage(String),
+    NavigationStatus(String),
+    Sigil(f32),
+    Icon {
+        glyph: IconValue,
+        size: Option<f32>,
+    },
+    ElapsedTime(f32),
+    MediaPlaceholder {
+        status: MediaStatus,
+        text: String,
+    },
+    Rule,
+    Progress(f32),
+    Sparkbars(Arc<[f32]>),
+    Sparkline(Arc<[f32]>),
+    LevelMeter {
+        value: f32,
+        peak: Option<f32>,
+        readout: String,
+    },
+    Button {
+        text: String,
+    },
+    Dial {
+        value: f32,
+        diameter: Option<f32>,
+    },
+    LabeledDial {
+        label: String,
+        value: f32,
+        readout: String,
+    },
+    SliderTrack {
+        value: f32,
+        readout: Option<String>,
+    },
 }
 
 pub struct ElementTree {

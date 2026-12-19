@@ -3,8 +3,13 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, rgb,
 };
-use lightforest_ui::components::{dial, slider_track};
+use lightforest_ui::components::{
+    caption, dial, elapsed_time, label, labeled_dial, level_meter, media_placeholder,
+    navigation_message, navigation_status, progress, rule, sigil, slider_track, sparkbars,
+    sparkline, title,
+};
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
+use lightforest_ui::icons::icon;
 use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
@@ -115,13 +120,44 @@ impl View {
                 .grid_cols(*columns)
                 .children(children.iter().map(render_child)),
             Node::Text(text) => element.child(text.clone()),
+            Node::Title(text) => title(&self.theme, text.clone()),
+            Node::Label(text) => label(&self.theme, text.clone()),
+            Node::Caption(text) => caption(&self.theme, text.clone()),
+            Node::NavigationMessage(text) => navigation_message(&self.theme, text.clone()),
+            Node::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
+            Node::Sigil(size) => sigil(&self.theme, px(*size)),
+            Node::Icon { glyph, size } => {
+                return icon(*glyph)
+                    .size(size.map(px).unwrap_or(self.theme.control_height * 0.5))
+                    .text_color(self.theme.foreground)
+                    .into_any_element();
+            }
+            Node::ElapsedTime(seconds) => elapsed_time(&self.theme, *seconds),
+            Node::MediaPlaceholder { status, text } => {
+                media_placeholder(&self.theme, *status, text.clone())
+            }
+            Node::Rule => rule(&self.theme),
+            Node::Progress(value) => progress(&self.theme, *value),
+            Node::Sparkbars(samples) => sparkbars(&self.theme, samples.clone()),
+            Node::Sparkline(samples) => sparkline(&self.theme, samples.clone()),
+            Node::LevelMeter {
+                value,
+                peak,
+                readout,
+            } => level_meter(&self.theme, *value, *peak, readout.clone()).w_full(),
             Node::Dial { value, diameter } => {
                 let diameter = diameter.map(px).unwrap_or(self.theme.control_height);
                 dial(&self.theme, *value, diameter)
                     .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown))
             }
-            Node::SliderTrack { value, text } => slider_track(&self.theme, *value)
-                .children(text.clone())
+            Node::LabeledDial {
+                label,
+                value,
+                readout,
+            } => labeled_dial(&self.theme, label.clone(), *value, readout.clone())
+                .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown)),
+            Node::SliderTrack { value, readout } => slider_track(&self.theme, *value)
+                .children(readout.clone())
                 .when(draggable, |el| el.cursor(CursorStyle::ResizeLeftRight)),
             Node::Button { text } => element
                 .cursor_pointer()

@@ -5,6 +5,9 @@ local slider = require("./ui/slider")
 export type Element = types.Element
 export type View = { build: () -> Element }
 
+--[[ An opaque value from an icon set, such as icons.tabler.play. ]]
+export type Icon = types.Icon
+
 --[[
     An opaque key for one drag. Every event in the drag shares this key across
     rebuilds. Use it in a weak-keyed table to keep temporary state. Removing
@@ -28,10 +31,17 @@ export type DragEvent = types.DragEvent
 ]]
 export type Interactions = types.Interactions
 
+export type ProgressProps = types.ProgressProps
+export type LevelMeterProps = types.LevelMeterProps
+export type MediaPlaceholderProps = types.MediaPlaceholderProps
+
 --[[ A normalized value, an optional diameter in pixels, and optional interactions. ]]
 export type DialProps = types.DialProps
 
---[[ A normalized value, optional readout text, and optional interactions. ]]
+--[[ A compact dial with a label and formatted readout. ]]
+export type LabeledDialProps = types.LabeledDialProps
+
+--[[ A normalized value, an optional readout, and optional interactions. ]]
 export type SliderTrackProps = types.SliderTrackProps
 
 --[[
@@ -44,7 +54,10 @@ export type ValueEvent = types.ValueEvent
 --[[ Supply id, value, and onChange. Optional fields include min, max, and diameter. ]]
 export type KnobProps = types.KnobProps
 
---[[ Supply id, value, and onChange. Optional fields include min, max, and text. ]]
+--[[ Supply a label and a formatted readout alongside the knob's numeric value. ]]
+export type LabeledKnobProps = types.LabeledKnobProps
+
+--[[ Supply id, value, and onChange. Optional fields include min, max, and readout. ]]
 export type SliderProps = types.SliderProps
 export type ButtonProps = Interactions & { text: string }
 type Grid = { columns: number, children: {Element} }
@@ -54,8 +67,23 @@ type Native = {
     column: ({Element}, Interactions?) -> Element,
     grid: (GridProps) -> Element,
     text: (string, Interactions?) -> Element,
+    title: (string, Interactions?) -> Element,
+    label: (string, Interactions?) -> Element,
+    caption: (string, Interactions?) -> Element,
+    navigationMessage: (string, Interactions?) -> Element,
+    navigationStatus: (string, Interactions?) -> Element,
+    sigil: (number, Interactions?) -> Element,
+    icon: (Icon, number?) -> Element,
+    elapsedTime: (number, Interactions?) -> Element,
+    mediaPlaceholder: (MediaPlaceholderProps) -> Element,
+    rule: (Interactions?) -> Element,
+    progress: (ProgressProps) -> Element,
+    levelMeter: (LevelMeterProps) -> Element,
+    sparkbars: ({number}, Interactions?) -> Element,
+    sparkline: ({number}, Interactions?) -> Element,
     button: (ButtonProps) -> Element,
     dial: (DialProps) -> Element,
+    labeledDial: (LabeledDialProps) -> Element,
     sliderTrack: (SliderTrackProps) -> Element,
     notify: () -> (),
 }
@@ -66,6 +94,76 @@ local ui = {}
 --[[ Creates text for the current build. ]]
 function ui.text(text: string, interactions: Interactions?): Element
     return native.text(text, interactions)
+end
+
+--[[ Creates a single-line title that truncates to fit. ]]
+function ui.title(text: string, interactions: Interactions?): Element
+    return native.title(text, interactions)
+end
+
+--[[ Names a control or displays its value on one line. ]]
+function ui.label(text: string, interactions: Interactions?): Element
+    return native.label(text, interactions)
+end
+
+--[[ Shows secondary details in muted monospace text. ]]
+function ui.caption(text: string, interactions: Interactions?): Element
+    return native.caption(text, interactions)
+end
+
+--[[ Shows a single empty or loading row in a navigation list. ]]
+function ui.navigationMessage(text: string, interactions: Interactions?): Element
+    return native.navigationMessage(text, interactions)
+end
+
+--[[ Shows a monospaced status line below a navigation list. ]]
+function ui.navigationStatus(text: string, interactions: Interactions?): Element
+    return native.navigationStatus(text, interactions)
+end
+
+--[[ Draws the Lightforest mark at the requested visible size in pixels. ]]
+function ui.sigil(size: number, interactions: Interactions?): Element
+    return native.sigil(size, interactions)
+end
+
+--[[ Draws an icon from @extension/icons. Size defaults to half the theme's control height. ]]
+function ui.icon(glyph: Icon, size: number?): Element
+    return native.icon(glyph, size)
+end
+
+--[[ Shows elapsed whole minutes and seconds, such as 1:05. ]]
+function ui.elapsedTime(seconds: number, interactions: Interactions?): Element
+    return native.elapsedTime(seconds, interactions)
+end
+
+--[[ Fills the available canvas with an empty, loading or error message and its icon. ]]
+function ui.mediaPlaceholder(props: MediaPlaceholderProps): Element
+    return native.mediaPlaceholder(props)
+end
+
+--[[ Draws a one-pixel divider across the available width. ]]
+function ui.rule(interactions: Interactions?): Element
+    return native.rule(interactions)
+end
+
+--[[ Draws a thin progress bar with value clamped to 0–1. ]]
+function ui.progress(props: ProgressProps): Element
+    return native.progress(props)
+end
+
+--[[ Shows a segmented level and readout. Both value and optional peak clamp to 0–1. ]]
+function ui.levelMeter(props: LevelMeterProps): Element
+    return native.levelMeter(props)
+end
+
+--[[ Fills the available area with normalized bars. Each pixel column keeps its highest sample. ]]
+function ui.sparkbars(values: {number}, interactions: Interactions?): Element
+    return native.sparkbars(values, interactions)
+end
+
+--[[ Draws a normalized trace in the available area. Non-finite samples leave gaps. ]]
+function ui.sparkline(values: {number}, interactions: Interactions?): Element
+    return native.sparkline(values, interactions)
 end
 
 --[[ Creates a keyed button. A shared click handler receives the button ID. ]]
@@ -81,8 +179,13 @@ function ui.dial(props: DialProps): Element
     return native.dial(props)
 end
 
+--[[ Draws a compact dial beside a label and readout. Interactions cover the whole row. ]]
+function ui.labeledDial(props: LabeledDialProps): Element
+    return native.labeledDial(props)
+end
+
 --[[
-    Draws a horizontal track with value clamped to 0–1. Optional text appears
+    Draws a horizontal track with value clamped to 0–1. An optional readout appears
     over the fill. Supply id and onDrag to implement custom interaction.
 ]]
 function ui.sliderTrack(props: SliderTrackProps): Element
@@ -96,7 +199,12 @@ end
     Store event.value in onChange and call ui.notify() to redraw linked controls.
 ]]
 function ui.knob(props: KnobProps): Element
-    return knob(ui.dial, props)
+    return knob.plain(ui.dial, props)
+end
+
+--[[ Drag the dial, label or readout to adjust the value with the same gestures as ui.knob. ]]
+function ui.labeledKnob(props: LabeledKnobProps): Element
+    return knob.labeled(ui.labeledDial, props)
 end
 
 --[[
@@ -104,7 +212,7 @@ end
     track width spans the range, which defaults to 0–1 and requires min < max.
     Shift slows subsequent movement to one tenth speed. Ctrl snaps to tenths
     of the range. Escape restores the starting value. Store event.value in
-    onChange and call ui.notify() to refresh the track and its text.
+    onChange and call ui.notify() to refresh the track and its readout.
 ]]
 function ui.slider(props: SliderProps): Element
     return slider(ui.sliderTrack, props)

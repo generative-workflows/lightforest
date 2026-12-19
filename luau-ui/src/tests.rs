@@ -8,7 +8,10 @@ use gpui::{
 };
 use lightforest_runtime::mlua::{AnyUserData, Table};
 use lightforest_runtime::{Instance, InstanceConfig, Runtime};
+use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::DragPhase;
+use lightforest_ui::icons::{Icon, Lightforest, Tabler};
+use lightforest_ui::theme::Theme;
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
@@ -695,6 +698,212 @@ fn weak_gesture_keys_live_until_release_cancellation_or_view_close(cx: &mut Test
 }
 
 #[test]
+fn text_primitives_build_without_ids_and_dispatch_keyed_clicks() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            return {createView = function()
+                local detail = "24 FPS"
+                return {build = function()
+                    return ui.column {
+                        ui.title("Session"),
+                        ui.label("Rate", {id = "rate", onClick = function(id)
+                            assert(id == "rate")
+                            detail = "48 FPS"
+                            ui.notify()
+                        end}),
+                        ui.caption(detail),
+                    }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        let tree = view.trees.try_recv()?;
+        assert_eq!(tree.interactions.len(), 1);
+        assert!(matches!(&tree.nodes[0], Node::Title(text) if text == "Session"));
+        assert!(matches!(&tree.nodes[1], Node::Label(text) if text == "Rate"));
+        assert!(matches!(&tree.nodes[2], Node::Caption(text) if text == "24 FPS"));
+        views.dispatch(&mut instance, view.click(&tree, 1)).await?;
+        let updated = view.trees.try_recv()?;
+        assert!(matches!(&updated.nodes[2], Node::Caption(text) if text == "48 FPS"));
+        Ok(())
+    })
+}
+
+fn build_once(body: &str) -> Result<ElementTree> {
+    let mut instance = instantiate(&format!(
+        r#"
+        local ui = require("@test/ui")
+        local function build()
+            {body}
+        end
+        return {{createView = function() return {{build = build}} end}}
+    "#,
+    ))?;
+    let mut view = block_on(Mount::new(1, &mut instance, &mut Views::new()))?;
+    Ok(view.trees.try_recv()?)
+}
+
+#[test]
+fn charts_snapshot_dense_samples_and_preserve_gaps() -> Result<()> {
+    let tree = build_once(
+        r#"
+        assert(not pcall(ui.sparkline, {[2] = 1}))
+        assert(not pcall(ui.sparkbars, {1, "0"}))
+        local samples = {0, 0/0, 1}
+        local line = ui.sparkline(samples)
+        samples[2] = 0.25
+        local bars = ui.sparkbars(samples)
+        table.clear(samples)
+        return ui.column {line, bars, ui.sparkline(samples)}
+    "#,
+    )?;
+    assert!(matches!(&tree.nodes[0], Node::Sparkline(samples) if samples[1].is_nan()));
+    assert!(matches!(&tree.nodes[1], Node::Sparkbars(samples) if **samples == [0., 0.25, 1.]));
+    assert!(matches!(&tree.nodes[2], Node::Sparkline(samples) if samples.is_empty()));
+    Ok(())
+}
+
+#[test]
+fn icon_sets_are_frozen_and_reusable() -> Result<()> {
+    build_once(
+        r#"
+        local icons = require("@test/icons")
+        assert(table.isfrozen(icons))
+        assert(table.isfrozen(icons.tabler))
+        assert(table.isfrozen(icons.lightforest))
+        local play = icons.tabler.play
+        assert(type(play) == "userdata")
+        assert(play == require("@test/icons").tabler.play)
+        assert(not pcall(ui.icon, "play"))
+        assert(not pcall(ui.icon, {}))
+        assert(not pcall(ui.icon, newproxy()))
+        assert(not pcall(ui.icon, icons.tabler.missing))
+        assert(not pcall(ui.icon, play, -1))
+        assert(not pcall(ui.icon, play, 0/0))
+        return ui.column { ui.icon(play), ui.icon(play, 20) }
+    "#,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn each_icon_set_supplies_its_own_artwork() -> Result<()> {
+    let tree = build_once(
+        r#"
+        local icons = require("@test/icons")
+        return ui.column {
+            ui.icon(icons.tabler.chevronDown),
+            ui.icon(icons.lightforest.settings, 20),
+            ui.icon(icons.tabler.settings, 24),
+        }
+    "#,
+    )?;
+    let expected = [
+        (Tabler::ChevronDown.svg(), None),
+        (Lightforest::Settings.svg(), Some(20.)),
+        (Tabler::Settings.svg(), Some(24.)),
+    ];
+    for (index, (svg, size)) in expected.into_iter().enumerate() {
+        let Node::Icon {
+            glyph,
+            size: actual,
+        } = tree.nodes[index]
+        else {
+            panic!("expected an icon at {index}");
+        };
+        assert_eq!(glyph.svg(), svg);
+        assert_eq!(actual, size);
+    }
+    Ok(())
+}
+
+#[test]
+fn navigation_primitives_keep_their_sizes_and_text() -> Result<()> {
+    let tree = build_once(
+        r#"
+        assert(not pcall(ui.sigil, 0))
+        assert(not pcall(ui.sigil, math.huge))
+        return ui.column {
+            ui.sigil(20),
+            ui.navigationMessage("No matches"),
+            ui.navigationStatus("0 of 60"),
+        }
+    "#,
+    )?;
+    assert!(matches!(tree.nodes[0], Node::Sigil(20.)));
+    assert!(matches!(&tree.nodes[1], Node::NavigationMessage(text) if text == "No matches"));
+    assert!(matches!(&tree.nodes[2], Node::NavigationStatus(text) if text == "0 of 60"));
+    Ok(())
+}
+
+#[test]
+fn media_placeholders_require_a_known_status_and_message() -> Result<()> {
+    let tree = build_once(
+        r#"
+        assert(not pcall(ui.mediaPlaceholder, { status = "ready", text = "Ready" }))
+        assert(not pcall(ui.mediaPlaceholder, { status = "error" }))
+        return ui.column {
+            ui.mediaPlaceholder { status = "empty", text = "Choose a file" },
+            ui.mediaPlaceholder { status = "loading", text = "Loading" },
+            ui.mediaPlaceholder { status = "error", text = "Missing file" },
+        }
+    "#,
+    )?;
+    for (index, (expected, message)) in [
+        (MediaStatus::Empty, "Choose a file"),
+        (MediaStatus::Loading, "Loading"),
+        (MediaStatus::Error, "Missing file"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            matches!(&tree.nodes[index], Node::MediaPlaceholder {status, text}
+            if *status == expected && text == message)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn playback_readouts_clamp_levels_and_reject_nonfinite_inputs() -> Result<()> {
+    let tree = build_once(
+        r#"
+        assert(not pcall(ui.elapsedTime, math.huge))
+        assert(not pcall(ui.progress, {value = 0/0}))
+        assert(not pcall(ui.levelMeter, {value = 0, peak = math.huge, readout = ""}))
+        assert(not pcall(ui.levelMeter, {value = 0.25, readout = "", onClick = error}))
+        return ui.column {
+            ui.elapsedTime(65.75),
+            ui.rule(),
+            ui.progress {value = -0.1},
+            ui.levelMeter {value = 0.5, peak = 1.2, readout = "-6 dB"},
+            ui.levelMeter {value = 2, readout = "0 dB"},
+        }
+    "#,
+    )?;
+    assert!(tree.interactions.is_empty());
+    assert!(matches!(tree.nodes[0], Node::ElapsedTime(65.75)));
+    assert!(matches!(tree.nodes[1], Node::Rule));
+    assert!(matches!(tree.nodes[2], Node::Progress(0.)));
+    assert!(matches!(&tree.nodes[3],
+        Node::LevelMeter { value: 0.5, peak: Some(1.), readout } if readout == "-6 dB"));
+    assert!(matches!(
+        tree.nodes[4],
+        Node::LevelMeter {
+            value: 1.,
+            peak: None,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn bare_visuals_do_not_need_ids_and_controls_validate_their_range() -> Result<()> {
     block_on(async {
         let mut instance = instantiate(
@@ -729,11 +938,140 @@ fn bare_visuals_do_not_need_ids_and_controls_validate_their_range() -> Result<()
             tree.nodes[1],
             Node::SliderTrack {
                 value: 0.75,
-                text: None
+                readout: None
             }
         ));
         Ok(())
     })
+}
+
+#[test]
+fn controls_preserve_labels_and_formatted_readouts_when_normalizing_values() -> Result<()> {
+    let tree = build_once(
+        r#"
+        return ui.column {
+            ui.labeledKnob {
+                id = "gain", label = "Gain", readout = "-6 dB",
+                value = -6, min = -12, max = 0, onChange = error,
+            },
+            ui.slider {
+                id = "mix", readout = "75%", value = 75, max = 100, onChange = error,
+            },
+        }
+    "#,
+    )?;
+    assert!(matches!(&tree.nodes[0],
+        Node::LabeledDial { label, value: 0.5, readout }
+        if label == "Gain" && readout == "-6 dB"));
+    assert!(matches!(&tree.nodes[1],
+        Node::SliderTrack { value: 0.75, readout: Some(readout) }
+        if readout == "75%"));
+    Ok(())
+}
+
+#[gpui::test]
+fn a_standalone_meter_draws_a_half_filled_track_beside_its_readout(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            return {build = function()
+                return ui.levelMeter {value = 0.5, readout = "-6 dB"}
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, _, _) = interactive_view(cx, &mut instance, &mut views);
+    let theme = Theme::default();
+    let quads = cx.update(|window, _| window.painted_quads());
+    let width = |color: gpui::Rgba| {
+        quads
+            .iter()
+            .find(|quad| quad.background == color.into())
+            .unwrap_or_else(|| panic!("missing meter paint for {color:?}"))
+            .bounds
+            .size
+            .width
+            .as_f32()
+    };
+    assert!(width(theme.control) > 0.);
+    assert!((width(theme.accent) * 2. - width(theme.control)).abs() <= 1.);
+}
+
+#[gpui::test]
+fn labeled_dial_shares_its_target_with_the_text(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            return {build = function()
+                return ui.labeledDial {
+                    id = "gain", label = "Gain", value = 0.5, readout = "-6 dB",
+                    dragStart = "immediate", onDrag = function() end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    let Action::Drag(_, event) = rx.try_recv().unwrap().1 else {
+        panic!("expected the labeled dial to receive the press");
+    };
+    assert_eq!(event.bounds.size.height, px(28.));
+    assert!(event.bounds.size.width > px(34.), "{:?}", event.bounds);
+}
+
+#[gpui::test]
+fn dragging_the_readout_adjusts_the_labeled_knob(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local log = {}
+        return {log = log, createView = function()
+            local gain = -10
+            return {build = function()
+                return ui.column {
+                    ui.sliderTrack {value = 0},
+                    ui.labeledKnob {
+                        id = "gain", label = "Gain", readout = `{gain} dB`,
+                        value = gain, min = -20, max = 0,
+                        onChange = function(event)
+                            assert(event.id == "gain")
+                            gain = event.value
+                            table.insert(log, {event.phase, gain})
+                            ui.notify()
+                        end,
+                    },
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let log: Table = instance.exports().get("log").unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let readout = center + point(px(0.), px(23.));
+    let keys = Modifiers::default();
+    let mut check = |cx: &mut VisualTestContext, index, phase: &str, expected: f64| {
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let entry: Table = log.get(index).unwrap();
+        assert_eq!(entry.get::<String>(1).unwrap(), phase);
+        assert!((entry.get::<f64>(2).unwrap() - expected).abs() < 0.001);
+    };
+    cx.simulate_mouse_down(readout, MouseButton::Left, keys);
+    check(cx, 1, "start", -10.);
+    cx.simulate_mouse_move(readout - point(px(0.), px(30.)), MouseButton::Left, keys);
+    check(cx, 2, "update", -6.);
+    cx.simulate_keystrokes("escape");
+    check(cx, 3, "cancel", -10.);
 }
 
 #[gpui::test]

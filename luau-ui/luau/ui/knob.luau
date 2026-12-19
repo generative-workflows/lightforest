@@ -7,7 +7,7 @@ local function movement(event: types.DragEvent): number
     return (dx - dy) / 150
 end
 
-local function knob(dial: (types.DialProps) -> types.Element, props: types.KnobProps): types.Element
+local function plain(dial: (types.DialProps) -> types.Element, props: types.KnobProps): types.Element
     local fraction, onDrag = value.bind(props, movement)
     return dial {
         id = props.id,
@@ -19,4 +19,20 @@ local function knob(dial: (types.DialProps) -> types.Element, props: types.KnobP
     }
 end
 
-return knob
+local function labeled(
+    labeledDial: (types.LabeledDialProps) -> types.Element,
+    props: types.LabeledKnobProps
+): types.Element
+    local fraction, onDrag = value.bind(props, movement)
+    return labeledDial {
+        id = props.id,
+        label = props.label,
+        readout = props.readout,
+        value = fraction,
+        propagation = props.propagation,
+        dragStart = "immediate",
+        onDrag = onDrag,
+    }
+end
+
+return table.freeze({ plain = plain, labeled = labeled })

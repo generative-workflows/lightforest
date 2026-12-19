@@ -1,5 +1,6 @@
 //! Build views in a thread-local Luau instance and mount them in GPUI.
 
+mod icons;
 mod mounts;
 #[cfg(test)]
 mod tests;
@@ -17,9 +18,10 @@ use crate::tree::{ElementTree, Target};
 pub use view::View;
 pub use vm::Views;
 
-/// Register under a host-chosen namespace. Scripts import @namespace/ui.
+/// Register under a host-chosen namespace. Scripts import @namespace/ui and @namespace/icons.
 pub fn library() -> Library {
     Library::new()
+        .source("icons", include_str!("../luau/icons.luau"))
         .source("ui", include_str!("../luau/ui.luau"))
         .source(
             "ui/internal/types",
@@ -31,6 +33,7 @@ pub fn library() -> Library {
         )
         .source("ui/knob", include_str!("../luau/ui/knob.luau"))
         .source("ui/slider", include_str!("../luau/ui/slider.luau"))
+        .native("icons", icons::bindings)
         .native("ui", vm::bindings)
         .initialize(vm::initialize)
 }

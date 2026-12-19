@@ -1,14 +1,17 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use gpui::{EntityId, Pixels, Point};
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
     self, AnyUserData, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread,
-    Value,
+    UserDataRef, Value,
 };
+use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
 
+use crate::icons::IconValue;
 use crate::mounts::{Binding, Mounts};
 use crate::tree::{ElementTree, Node};
 use crate::{Action, Event, ViewConnection};
@@ -148,12 +151,123 @@ fn fraction(props: &Table) -> mlua::Result<f32> {
     Ok(value.clamp(0., 1.))
 }
 
+fn samples(table: Table) -> mlua::Result<Arc<[f32]>> {
+    let mut samples = Vec::with_capacity(table.raw_len());
+    table.for_each(|key: Value, value: Value| {
+        if key.as_usize() != Some(samples.len() + 1) {
+            return Err(Error::runtime("expected a dense array of samples"));
+        }
+        samples.push(match value {
+            Value::Integer(value) => value as f32,
+            Value::Number(value) => value as f32,
+            _ => return Err(Error::runtime("expected a numeric sample")),
+        });
+        Ok(())
+    })?;
+    Ok(samples.into())
+}
+
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
+    let text = |node: fn(String) -> Node| {
+        lua.create_function(move |lua, (text, props): (String, Option<Table>)| {
+            construct(lua, props, |_| Ok(node(text)))
+        })
+    };
+    ui.set("text", text(Node::Text)?)?;
+    ui.set("title", text(Node::Title)?)?;
+    ui.set("label", text(Node::Label)?)?;
+    ui.set("caption", text(Node::Caption)?)?;
+    ui.set("navigationMessage", text(Node::NavigationMessage)?)?;
+    ui.set("navigationStatus", text(Node::NavigationStatus)?)?;
+    let chart = |node: fn(Arc<[f32]>) -> Node| {
+        lua.create_function(move |lua, (values, props): (Table, Option<Table>)| {
+            construct(lua, props, |_| Ok(node(samples(values)?)))
+        })
+    };
+    ui.set("sparkbars", chart(Node::Sparkbars)?)?;
+    ui.set("sparkline", chart(Node::Sparkline)?)?;
     ui.set(
-        "text",
-        lua.create_function(|lua, (text, props): (String, Option<Table>)| {
-            construct(lua, props, |_| Ok(Node::Text(text)))
+        "icon",
+        lua.create_function(
+            |lua, (glyph, size): (UserDataRef<IconValue>, Option<f32>)| {
+                if size.is_some_and(|s| !s.is_finite() || s <= 0.) {
+                    return Err(Error::runtime("expected a positive finite icon size"));
+                }
+                construct(lua, None, |_| {
+                    Ok(Node::Icon {
+                        glyph: *glyph,
+                        size,
+                    })
+                })
+            },
+        )?,
+    )?;
+    ui.set(
+        "sigil",
+        lua.create_function(|lua, (size, props): (f32, Option<Table>)| {
+            if !size.is_finite() || size <= 0. {
+                return Err(Error::runtime("expected a positive finite sigil size"));
+            }
+            construct(lua, props, |_| Ok(Node::Sigil(size)))
+        })?,
+    )?;
+    ui.set(
+        "elapsedTime",
+        lua.create_function(|lua, (seconds, props): (f32, Option<Table>)| {
+            if !seconds.is_finite() {
+                return Err(Error::runtime("expected finite seconds"));
+            }
+            construct(lua, props, |_| Ok(Node::ElapsedTime(seconds)))
+        })?,
+    )?;
+    ui.set(
+        "mediaPlaceholder",
+        lua.create_function(|lua, props: Table| {
+            let status = match props.raw_get::<String>("status")?.as_str() {
+                "empty" => MediaStatus::Empty,
+                "loading" => MediaStatus::Loading,
+                "error" => MediaStatus::Error,
+                _ => {
+                    return Err(Error::runtime(
+                        "expected media status 'empty', 'loading' or 'error'",
+                    ));
+                }
+            };
+            let text = props.raw_get("text")?;
+            construct(lua, Some(props), |_| {
+                Ok(Node::MediaPlaceholder { status, text })
+            })
+        })?,
+    )?;
+    ui.set(
+        "rule",
+        lua.create_function(|lua, props: Option<Table>| construct(lua, props, |_| Ok(Node::Rule)))?,
+    )?;
+    ui.set(
+        "progress",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            construct(lua, Some(props), |_| Ok(Node::Progress(value)))
+        })?,
+    )?;
+    ui.set(
+        "levelMeter",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            let peak: Option<f32> = props.raw_get("peak")?;
+            if peak.is_some_and(|p| !p.is_finite()) {
+                return Err(Error::runtime("expected a finite peak"));
+            }
+            let peak = peak.map(|p| p.clamp(0., 1.));
+            let readout = props.raw_get("readout")?;
+            construct(lua, Some(props), |_| {
+                Ok(Node::LevelMeter {
+                    value,
+                    peak,
+                    readout,
+                })
+            })
         })?,
     )?;
     ui.set(
@@ -175,11 +289,28 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     ui.set(
+        "labeledDial",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            let label = props.raw_get("label")?;
+            let readout = props.raw_get("readout")?;
+            construct(lua, Some(props), |_| {
+                Ok(Node::LabeledDial {
+                    label,
+                    value,
+                    readout,
+                })
+            })
+        })?,
+    )?;
+    ui.set(
         "sliderTrack",
         lua.create_function(|lua, props: Table| {
             let value = fraction(&props)?;
-            let text = props.raw_get("text")?;
-            construct(lua, Some(props), |_| Ok(Node::SliderTrack { value, text }))
+            let readout = props.raw_get("readout")?;
+            construct(lua, Some(props), |_| {
+                Ok(Node::SliderTrack { value, readout })
+            })
         })?,
     )?;
     ui.set(

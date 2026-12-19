@@ -26,7 +26,7 @@ local function createView(): ui.View
                 value = gain,
                 min = -60,
                 max = 12,
-                text = string.format("Gain %.1f dB", gain),
+                readout = string.format("Gain %.1f dB", gain),
                 onChange = setGain,
             },
         }
