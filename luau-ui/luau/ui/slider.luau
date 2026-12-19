@@ -12,7 +12,6 @@ local function slider(track: (types.SliderTrackProps) -> types.Element, props: t
         id = props.id,
         value = fraction,
         readout = props.readout,
-        propagation = props.propagation,
         dragStart = "immediate",
         onDrag = onDrag,
     }

@@ -4,7 +4,8 @@ use anyhow::Result;
 use futures_lite::future::block_on;
 use gpui::{
     Context, Entity, EntityId, IntoElement, Modifiers, MouseButton, Pixels, Point, Render,
-    TestAppContext, VisualTestContext, Window, point, px,
+    ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase, VisualTestContext, Window,
+    point, px,
 };
 use lightforest_runtime::mlua::{AnyUserData, Table};
 use lightforest_runtime::{Instance, InstanceConfig, Runtime};
@@ -56,7 +57,7 @@ impl Mount {
 
     fn click(&self, tree: &ElementTree, index: usize) -> Event {
         let props = &tree.interactions[&index];
-        assert!(props.click);
+        assert!(props.click.is_some());
         Event(self.id, Action::Click(props.target.clone()))
     }
 }
@@ -392,6 +393,9 @@ fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Res
                     local function advance() n += 1; ui.notify() end
                     assert(not pcall(ui.button, { text = "missing", onClick = advance }))
                     assert(not pcall(ui.text, "empty", { id = "", onClick = advance }))
+                    assert(not pcall(ui.text, "missing", { onScroll = ui.stopEvent(advance) }))
+                    assert(not pcall(ui.text, "drag", { id = "x", onDrag = ui.stopEvent(advance) }))
+                    assert(not pcall(ui.text, "scroll", { id = "x", onScroll = { handler = advance } }))
                     local first = ui.text("first", { id = "a", onClick = advance })
                     if n == 1 then
                         return ui.column({first}, { id = "a", onClick = error })
@@ -414,7 +418,7 @@ fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Res
         assert!(view.trees.is_empty());
         views.dispatch(&mut instance, click.clone()).await?;
         let updated = view.trees.try_recv()?;
-        assert!(!updated.interactions[&updated.root].click);
+        assert!(updated.interactions[&updated.root].click.is_none());
         views.dispatch(&mut instance, click).await?;
         assert!(view.trees.is_empty());
         Ok(())
@@ -457,6 +461,153 @@ fn interactive_view<'a>(
 }
 
 #[gpui::test]
+fn clicks_and_scrolls_stop_at_different_ancestors(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local log = {}
+        local function click(id) table.insert(log, "click " .. id) end
+        local function scroll(e) table.insert(log, "scroll " .. e.id) end
+        return {log = log, createView = function()
+            return {build = function()
+                local child = ui.button { id = "play", text = "Play", onClick = click, onScroll = scroll }
+                local card = ui.column({child}, {
+                    id = "card", onClick = click, onScroll = ui.stopEvent(scroll),
+                })
+                local list = ui.column({card}, {
+                    id = "list", onClick = ui.stopEvent(click), onScroll = error,
+                })
+                return ui.column({list}, { id = "root", onClick = error })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    cx.simulate_click(center, Modifiers::default());
+    cx.simulate_event(ScrollEvent {
+        position: center,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    });
+    while let Ok(event) = rx.try_recv() {
+        block_on(views.dispatch(&mut instance, event)).unwrap();
+    }
+    let log: Vec<String> = instance.exports().get("log").unwrap();
+    assert_eq!(
+        log,
+        [
+            "click play",
+            "click card",
+            "click list",
+            "scroll play",
+            "scroll card"
+        ]
+    );
+}
+
+#[gpui::test]
+fn scroll_preserves_gpui_samples_and_target_bounds(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local units = {}
+        return {units = units, createView = function()
+            return {build = function()
+                local sample = #units + 1
+                return ui.dial {
+                    id = "gain", value = 0.5, diameter = 60,
+                    onScroll = function(e)
+                        assert(e.id == "gain")
+                        assert(e.bounds.width == 60 and e.bounds.height == 60)
+                        assert(e.position.x - e.bounds.x == 35)
+                        assert(e.position.y - e.bounds.y == 27)
+                        assert(e.modifiers.control and not e.modifiers.shift)
+                        assert(e.modifiers["function"])
+                        if sample == 1 then
+                            assert(e.delta.x == 1 and e.delta.y == -2)
+                            assert(e.source == "pointer" and e.touchPhase == "moved")
+                        else
+                            assert(e.delta.x == -2.5 and e.delta.y == 0.25)
+                            assert(e.source == "touch" and e.touchPhase == "started")
+                        end
+                        table.insert(units, e.delta.unit)
+                        ui.notify()
+                    end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let wheel = ScrollEvent {
+        position: center + point(px(5.), px(-3.)),
+        delta: ScrollDelta::Lines(point(1., -2.)),
+        modifiers: Modifiers {
+            control: true,
+            function: true,
+            ..Default::default()
+        },
+        source: ScrollSource::Pointer,
+        touch_phase: TouchPhase::Moved,
+    };
+    cx.simulate_event(wheel.clone());
+    cx.simulate_event(ScrollEvent {
+        delta: ScrollDelta::Pixels(point(px(-2.5), px(0.25))),
+        source: ScrollSource::Touch,
+        touch_phase: TouchPhase::Started,
+        ..wheel
+    });
+    for _ in 0..2 {
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    }
+    let units: Vec<String> = instance.exports().get("units").unwrap();
+    assert_eq!(units, ["lines", "pixels"]);
+}
+
+#[gpui::test]
+fn stopping_a_click_still_allows_dragging_the_parent(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        return {createView = function()
+            return {build = function()
+                return ui.column({
+                    ui.button {
+                        id = "delete", text = "Delete",
+                        onClick = ui.stopEvent(function(id) assert(id == "delete") end),
+                    },
+                }, { id = "card", onClick = error, onDrag = function() end })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    cx.simulate_click(center, Modifiers::default());
+    block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    assert!(rx.is_empty());
+
+    let moved = center + point(px(5.), px(0.));
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(center, left, Modifiers::default());
+    cx.simulate_mouse_move(moved, Some(left), Modifiers::default());
+    cx.simulate_mouse_up(moved, left, Modifiers::default());
+    for phase in [DragPhase::Start, DragPhase::Update, DragPhase::End] {
+        let Action::Drag(target, event) = rx.try_recv().unwrap().1 else {
+            panic!("expected a drag on the card");
+        };
+        assert_eq!(target.key, "card");
+        assert_eq!(event.phase, phase);
+    }
+    assert!(rx.is_empty());
+}
+
+#[gpui::test]
 fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppContext) {
     let mut instance = instantiate(
         r#"
@@ -472,8 +623,7 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
                 local button = ui.button {
                     id = "gain",
                     text = "Drag",
-                    propagation = "stop",
-                    onClick = function(id) assert(id == "gain") end,
+                    onClick = ui.stopEvent(function(id) assert(id == "gain") end),
                     onDrag = function(event)
                         assert(event.id == "gain" and event.bounds.width > 0)
                         assert(type(event.gesture) == "userdata")
@@ -560,11 +710,11 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
                 local parent = { id = "parent", onClick = error }
                 if not visible then
                     return ui.column({ui.button {
-                        id = "restore", text = "Restore", propagation = "stop",
-                        onClick = function()
+                        id = "restore", text = "Restore",
+                        onClick = ui.stopEvent(function()
                             visible = true
                             ui.notify()
-                        end,
+                        end),
                     }}, parent)
                 end
                 return ui.column({ui.button {

@@ -13,7 +13,6 @@ local function plain(dial: (types.DialProps) -> types.Element, props: types.Knob
         id = props.id,
         value = fraction,
         diameter = props.diameter,
-        propagation = props.propagation,
         dragStart = "immediate",
         onDrag = onDrag,
     }
@@ -29,7 +28,6 @@ local function labeled(
         label = props.label,
         readout = props.readout,
         value = fraction,
-        propagation = props.propagation,
         dragStart = "immediate",
         onDrag = onDrag,
     }

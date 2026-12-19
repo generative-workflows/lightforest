@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use gpui::{EntityId, Pixels, Point};
+use gpui::{
+    Bounds, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+};
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
     self, AnyUserData, Error, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table, Thread,
@@ -418,6 +420,17 @@ impl Views {
                 };
                 invoke(instance, handler, Callback::default(), drag).await?
             }
+            Action::Scroll(target, bounds, event) => {
+                let Some(handler) = live.mounts.scroll(&target) else {
+                    return Ok(());
+                };
+                let scroll = LuaScroll {
+                    id: target.key.as_ref(),
+                    bounds,
+                    event,
+                };
+                invoke(instance, handler, Callback::default(), scroll).await?
+            }
         };
         if state.notified {
             rebuild(instance, live, &mut self.build_id).await?;
@@ -441,6 +454,37 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
     Ok(())
 }
 
+fn point(lua: &Lua, p: Point<f32>) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    data.set("x", p.x)?;
+    data.set("y", p.y)?;
+    Ok(data)
+}
+
+fn pointer_event(
+    lua: &Lua,
+    id: &str,
+    position: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    modifiers: Modifiers,
+) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    data.set("id", id)?;
+    data.set("position", point(lua, position.map(f32::from))?)?;
+    let rect = point(lua, bounds.origin.map(f32::from))?;
+    rect.set("width", f32::from(bounds.size.width))?;
+    rect.set("height", f32::from(bounds.size.height))?;
+    data.set("bounds", rect)?;
+    let keys = lua.create_table()?;
+    keys.set("shift", modifiers.shift)?;
+    keys.set("control", modifiers.control)?;
+    keys.set("alt", modifiers.alt)?;
+    keys.set("platform", modifiers.platform)?;
+    keys.set("function", modifiers.function)?;
+    data.set("modifiers", keys)?;
+    Ok(data)
+}
+
 struct LuaDrag<'a> {
     gesture: AnyUserData,
     id: &'a str,
@@ -450,9 +494,9 @@ struct LuaDrag<'a> {
 impl IntoLua for LuaDrag<'_> {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let event = self.event;
-        let data = lua.create_table()?;
-        data.set("id", self.id)?;
+        let data = pointer_event(lua, self.id, event.position, event.bounds, event.modifiers)?;
         data.set("gesture", self.gesture)?;
+        data.set("origin", point(lua, event.origin.map(f32::from))?)?;
         data.set(
             "phase",
             match event.phase {
@@ -462,24 +506,42 @@ impl IntoLua for LuaDrag<'_> {
                 DragPhase::Cancel => "cancel",
             },
         )?;
-        let point = |p: Point<Pixels>| {
-            let t = lua.create_table()?;
-            t.set("x", f32::from(p.x))?;
-            t.set("y", f32::from(p.y))?;
-            mlua::Result::Ok(t)
+        Ok(Value::Table(data))
+    }
+}
+
+struct LuaScroll<'a> {
+    id: &'a str,
+    bounds: Bounds<Pixels>,
+    event: ScrollEvent,
+}
+
+impl IntoLua for LuaScroll<'_> {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
+        let event = self.event;
+        let data = pointer_event(lua, self.id, event.position, self.bounds, event.modifiers)?;
+        let (unit, delta) = match event.delta {
+            ScrollDelta::Pixels(p) => ("pixels", point(lua, p.map(f32::from))?),
+            ScrollDelta::Lines(p) => ("lines", point(lua, p)?),
         };
-        data.set("origin", point(event.origin)?)?;
-        data.set("position", point(event.position)?)?;
-        let bounds = point(event.bounds.origin)?;
-        bounds.set("width", f32::from(event.bounds.size.width))?;
-        bounds.set("height", f32::from(event.bounds.size.height))?;
-        data.set("bounds", bounds)?;
-        let modifiers = lua.create_table()?;
-        modifiers.set("shift", event.modifiers.shift)?;
-        modifiers.set("control", event.modifiers.control)?;
-        modifiers.set("alt", event.modifiers.alt)?;
-        modifiers.set("platform", event.modifiers.platform)?;
-        data.set("modifiers", modifiers)?;
+        delta.set("unit", unit)?;
+        data.set("delta", delta)?;
+        data.set(
+            "touchPhase",
+            match event.touch_phase {
+                TouchPhase::Started => "started",
+                TouchPhase::Moved => "moved",
+                TouchPhase::Ended => "ended",
+                TouchPhase::Cancelled => "cancelled",
+            },
+        )?;
+        data.set(
+            "source",
+            match event.source {
+                ScrollSource::Pointer => "pointer",
+                ScrollSource::Touch => "touch",
+            },
+        )?;
         Ok(Value::Table(data))
     }
 }

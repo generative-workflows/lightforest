@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Entity, EntityId,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollEvent, ScrollHandle,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use lightforest_ui::components::{
@@ -13,7 +13,7 @@ use lightforest_ui::icons::icon;
 use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
-use crate::tree::{ElementTree, Node};
+use crate::tree::{ElementTree, Node, Propagation};
 use crate::{Action, Event, ViewConnection};
 
 pub struct View {
@@ -173,10 +173,6 @@ impl View {
             return element.into_any_element();
         };
         let mut element = element.id(props.target.element_id());
-        let stop = props.stop_propagation;
-        if stop && (props.click || props.drag.is_some()) {
-            element = element.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        }
         if let Some(start) = props.drag {
             let target = props.target.clone();
             element = element.on_drag_gesture(
@@ -187,17 +183,33 @@ impl View {
                 }),
             );
         }
-        if props.click {
+        if let Some(propagation) = props.click {
             let target = props.target.clone();
             element = element.on_click(cx.listener(move |view, event, _, cx| {
-                if stop {
-                    cx.stop_propagation();
-                }
                 if matches!(event, ClickEvent::Mouse(_)) && view.drags.is_consumed(cx) {
                     return;
                 }
+                if propagation == Propagation::Stop {
+                    cx.stop_propagation();
+                }
                 view.dispatch(Action::Click(target.clone()));
             }));
+        }
+        if let Some(propagation) = props.scroll {
+            let target = props.target.clone();
+            let handle = ScrollHandle::new();
+            element = element.track_scroll(&handle).on_scroll(cx.listener(
+                move |view, event: &ScrollEvent, _, cx| {
+                    if propagation == Propagation::Stop {
+                        cx.stop_propagation();
+                    }
+                    view.dispatch(Action::Scroll(
+                        target.clone(),
+                        handle.bounds(),
+                        event.clone(),
+                    ));
+                },
+            ));
         }
         element.into_any_element()
     }

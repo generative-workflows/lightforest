@@ -8,7 +8,7 @@ mod tree;
 mod view;
 mod vm;
 
-use gpui::EntityId;
+use gpui::{Bounds, EntityId, Pixels, ScrollEvent};
 use lightforest_runtime::Library;
 use lightforest_ui::gestures::drag::DragEvent;
 use tokio::sync::mpsc::UnboundedSender;
@@ -52,5 +52,6 @@ pub struct Event(EntityId, Action);
 enum Action {
     Click(Target),
     Drag(Target, DragEvent),
+    Scroll(Target, Bounds<Pixels>, ScrollEvent),
     Close,
 }

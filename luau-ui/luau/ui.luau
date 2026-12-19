@@ -15,6 +15,10 @@ export type Icon = types.Icon
 ]]
 export type Gesture = types.Gesture
 
+export type Point = types.Point
+export type Bounds = types.Bounds
+export type Modifiers = types.Modifiers
+
 --[[
     A raw drag sample. The element ID identifies the target, and gesture
     identifies this drag. Positions are window pixels. Origin and bounds stay
@@ -23,11 +27,23 @@ export type Gesture = types.Gesture
 ]]
 export type DragEvent = types.DragEvent
 
+export type ScrollDelta = types.ScrollDelta
+export type TouchPhase = types.TouchPhase
+export type ScrollSource = types.ScrollSource
+
+--[[
+    Position and target bounds are in window pixels. Delta keeps both axes
+    and the original units. Wheels and trackpads use the "pointer" source.
+    A wheel may send only "moved" samples.
+]]
+export type ScrollEvent = types.ScrollEvent
+
 --[[
     Listeners require an ID unique in the view. Queued events use the latest
     listener for the same mount. Removing an element ends its mount.
-    Clicks bubble by default. Set dragStart to "immediate" to begin on press
-    instead of waiting for more than two pixels of movement.
+    Clicks and scrolls bubble by default. The innermost draggable element
+    owns the drag. Set dragStart to "immediate" to begin on press instead
+    of waiting for more than two pixels of movement.
 ]]
 export type Interactions = types.Interactions
 
@@ -60,8 +76,7 @@ export type LabeledKnobProps = types.LabeledKnobProps
 --[[ Supply id, value, and onChange. Optional fields include min, max, and readout. ]]
 export type SliderProps = types.SliderProps
 export type ButtonProps = Interactions & { text: string }
-type Grid = { columns: number, children: {Element} }
-export type GridProps = (Grid & Interactions) | (Grid & { read onClick: nil, read onDrag: nil })
+export type GridProps = types.GridProps
 
 type Native = {
     column: ({Element}, Interactions?) -> Element,
@@ -90,6 +105,14 @@ type Native = {
 
 local native: Native = ...
 local ui = {}
+
+--[[
+    Wrap an onClick or onScroll handler to stop that event from bubbling
+    to ancestors. Stopping a click still allows a parent drag to start.
+]]
+function ui.stopEvent<T>(handler: (T) -> ()): types.Stopped<(T) -> ()>
+    return { handler = handler, propagation = "stop" }
+end
 
 --[[ Creates text for the current build. ]]
 function ui.text(text: string, interactions: Interactions?): Element

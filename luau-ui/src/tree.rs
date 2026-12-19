@@ -27,11 +27,17 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Propagation {
+    Bubble,
+    Stop,
+}
+
 pub struct Interactions {
     pub target: Target,
-    pub click: bool,
+    pub click: Option<Propagation>,
     pub drag: Option<DragStart>,
-    pub stop_propagation: bool,
+    pub scroll: Option<Propagation>,
 }
 
 pub enum Node {

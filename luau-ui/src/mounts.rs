@@ -4,32 +4,56 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
 use gpui::SharedString;
-use lightforest_runtime::mlua::{self, AnyUserData, Error, Function, Table, Value};
+use lightforest_runtime::mlua::{
+    self, AnyUserData, Error, FromLua, Function, Lua, LuaString, Table, Value,
+};
 use lightforest_ui::gestures::drag::{DragPhase, DragStart};
 
-use crate::tree::{ElementTree, Interactions, MountId, Target};
+use crate::tree::{ElementTree, Interactions, MountId, Propagation, Target};
 
-struct Listeners {
-    click: Option<Function>,
-    drag: Option<Function>,
+struct Listener {
+    handler: Function,
+    propagation: Propagation,
+}
+
+impl FromLua for Listener {
+    fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
+        match value {
+            Value::Function(handler) => Ok(Self {
+                handler,
+                propagation: Propagation::Bubble,
+            }),
+            Value::Table(table) if table.raw_get::<LuaString>("propagation")? == "stop" => {
+                Ok(Self {
+                    handler: table.raw_get("handler")?,
+                    propagation: Propagation::Stop,
+                })
+            }
+            _ => Err(Error::runtime(
+                "expected a function or ui.stopEvent(handler)",
+            )),
+        }
+    }
 }
 
 pub struct Binding {
     key: SharedString,
-    listeners: Listeners,
+    click: Option<Listener>,
+    drag: Option<Function>,
     drag_start: DragStart,
-    stop_propagation: bool,
+    scroll: Option<Listener>,
 }
 
 impl Binding {
     pub fn read(props: &Table) -> mlua::Result<Option<Self>> {
-        let click = props.raw_get::<Option<Function>>("onClick")?;
+        let click = props.raw_get::<Option<Listener>>("onClick")?;
         let drag = props.raw_get::<Option<Function>>("onDrag")?;
+        let scroll = props.raw_get::<Option<Listener>>("onScroll")?;
         let key = match props.raw_get::<Value>("id")? {
             Value::String(key) if !key.as_bytes().is_empty() => {
                 SharedString::from(key.to_str()?.to_owned())
             }
-            Value::Nil if click.is_none() && drag.is_none() => return Ok(None),
+            Value::Nil if click.is_none() && drag.is_none() && scroll.is_none() => return Ok(None),
             _ => {
                 return Err(Error::runtime(
                     "interactive elements require a nonempty string id",
@@ -45,16 +69,12 @@ impl Binding {
                 ));
             }
         };
-        let stop_propagation = match props.raw_get::<Option<String>>("propagation")?.as_deref() {
-            None | Some("bubble") => false,
-            Some("stop") => true,
-            _ => return Err(Error::runtime("expected propagation 'bubble' or 'stop'")),
-        };
         Ok(Some(Self {
             key,
-            listeners: Listeners { click, drag },
+            click,
+            drag,
             drag_start,
-            stop_propagation,
+            scroll,
         }))
     }
 }
@@ -64,7 +84,9 @@ struct Gesture;
 
 struct Mount {
     id: MountId,
-    listeners: Listeners,
+    click: Option<Function>,
+    drag: Option<Function>,
+    scroll: Option<Function>,
     gesture: Option<AnyUserData>,
 }
 
@@ -90,16 +112,14 @@ impl Mounts {
             }
             let Binding {
                 key,
-                listeners,
+                click,
+                drag,
                 drag_start,
-                stop_propagation,
+                scroll,
             } = binding;
             ensure!(!elements.contains_key(&key), "duplicate element id '{key}'");
             let (id, gesture) = if let Some(previous) = self.elements.get(&key) {
-                let gesture = previous
-                    .gesture
-                    .clone()
-                    .filter(|_| listeners.drag.is_some());
+                let gesture = previous.gesture.clone().filter(|_| drag.is_some());
                 (previous.id, gesture)
             } else {
                 next = next.checked_add(1).context("mount IDs exhausted")?;
@@ -112,16 +132,18 @@ impl Mounts {
                         key: key.clone(),
                         mount: id,
                     },
-                    click: listeners.click.is_some(),
-                    drag: listeners.drag.as_ref().map(|_| drag_start),
-                    stop_propagation,
+                    click: click.as_ref().map(|listener| listener.propagation),
+                    drag: drag.as_ref().map(|_| drag_start),
+                    scroll: scroll.as_ref().map(|listener| listener.propagation),
                 },
             );
             elements.insert(
                 key,
                 Mount {
                     id,
-                    listeners,
+                    click: click.map(|listener| listener.handler),
+                    drag,
+                    scroll: scroll.map(|listener| listener.handler),
                     gesture,
                 },
             );
@@ -136,7 +158,11 @@ impl Mounts {
     }
 
     pub fn click(&mut self, target: &Target) -> Option<Function> {
-        self.mount(target)?.listeners.click.clone()
+        self.mount(target)?.click.clone()
+    }
+
+    pub fn scroll(&mut self, target: &Target) -> Option<Function> {
+        self.mount(target)?.scroll.clone()
     }
 
     pub fn drag(
@@ -147,7 +173,7 @@ impl Mounts {
         let Some(mount) = self.mount(target) else {
             return Ok(None);
         };
-        let Some(handler) = &mount.listeners.drag else {
+        let Some(handler) = &mount.drag else {
             return Ok(None);
         };
         let gesture = match phase {
