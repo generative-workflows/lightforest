@@ -9,7 +9,9 @@ use lightforest_runtime::mlua::{
 };
 use lightforest_ui::gestures::drag::{DragPhase, DragStart};
 
-use crate::tree::{ElementTree, Interactions, MountId, Propagation, Target};
+use crate::tree::{
+    BuildId, ElementTree, Interactions, LayoutListener, Measure, MountId, Propagation, Target,
+};
 
 struct Listener {
     handler: Function,
@@ -42,6 +44,7 @@ pub struct Binding {
     drag: Option<Function>,
     drag_start: DragStart,
     scroll: Option<Listener>,
+    measure: Option<(Measure, Function)>,
 }
 
 impl Binding {
@@ -49,11 +52,21 @@ impl Binding {
         let click = props.raw_get::<Option<Listener>>("onClick")?;
         let drag = props.raw_get::<Option<Function>>("onDrag")?;
         let scroll = props.raw_get::<Option<Listener>>("onScroll")?;
+        let measure = match (props.raw_get("onSize")?, props.raw_get("onBounds")?) {
+            (None, None) => None,
+            (Some(f), None) => Some((Measure::Size, f)),
+            (None, Some(f)) => Some((Measure::Bounds, f)),
+            (Some(_), Some(_)) => return Err(Error::runtime("choose either onSize or onBounds")),
+        };
         let key = match props.raw_get::<Value>("id")? {
             Value::String(key) if !key.as_bytes().is_empty() => {
                 SharedString::from(key.to_str()?.to_owned())
             }
-            Value::Nil if click.is_none() && drag.is_none() && scroll.is_none() => return Ok(None),
+            Value::Nil
+                if click.is_none() && drag.is_none() && scroll.is_none() && measure.is_none() =>
+            {
+                return Ok(None);
+            }
             _ => {
                 return Err(Error::runtime(
                     "interactive elements require a nonempty string id",
@@ -75,19 +88,37 @@ impl Binding {
             drag,
             drag_start,
             scroll,
+            measure,
         }))
     }
 }
 
-// The userdata itself is the Luau key for one drag.
+// Luau uses these as opaque keys in weak tables.
+struct EventTarget;
 struct Gesture;
+
+pub struct Handler {
+    pub function: Function,
+    pub target: AnyUserData,
+}
 
 struct Mount {
     id: MountId,
+    target: AnyUserData,
     click: Option<Function>,
     drag: Option<Function>,
     scroll: Option<Function>,
     gesture: Option<AnyUserData>,
+    measure: Option<(LayoutListener, Function)>,
+}
+
+impl Mount {
+    fn handler(&self, function: &Function) -> Handler {
+        Handler {
+            function: function.clone(),
+            target: self.target.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +131,8 @@ impl Mounts {
     // Stage a replacement so a failed build never changes the live handlers.
     pub fn reconcile(
         &self,
+        lua: &Lua,
+        build: BuildId,
         tree: &mut ElementTree,
         bindings: Vec<(usize, Binding)>,
     ) -> Result<Self> {
@@ -116,15 +149,26 @@ impl Mounts {
                 drag,
                 drag_start,
                 scroll,
+                measure,
             } = binding;
             ensure!(!elements.contains_key(&key), "duplicate element id '{key}'");
-            let (id, gesture) = if let Some(previous) = self.elements.get(&key) {
+            let previous = self.elements.get(&key);
+            let (id, target, gesture) = if let Some(previous) = previous {
                 let gesture = previous.gesture.clone().filter(|_| drag.is_some());
-                (previous.id, gesture)
+                (previous.id, previous.target.clone(), gesture)
             } else {
                 next = next.checked_add(1).context("mount IDs exhausted")?;
-                (MountId(next), None)
+                (MountId(next), lua.create_any_userdata(EventTarget)?, None)
             };
+            // Replacing a callback continues observation. A gap or a change of
+            // kind starts a new one, even if both builds precede the next frame.
+            let measure = measure.map(|(kind, function)| {
+                let listener = match previous.and_then(|mount| mount.measure.as_ref()) {
+                    Some((listener, _)) if listener.kind == kind => *listener,
+                    _ => LayoutListener { kind, since: build },
+                };
+                (listener, function)
+            });
             tree.interactions.insert(
                 index,
                 Interactions {
@@ -135,16 +179,19 @@ impl Mounts {
                     click: click.as_ref().map(|listener| listener.propagation),
                     drag: drag.as_ref().map(|_| drag_start),
                     scroll: scroll.as_ref().map(|listener| listener.propagation),
+                    measure: measure.as_ref().map(|(listener, _)| *listener),
                 },
             );
             elements.insert(
                 key,
                 Mount {
                     id,
+                    target,
                     click: click.map(|listener| listener.handler),
                     drag,
                     scroll: scroll.map(|listener| listener.handler),
                     gesture,
+                    measure,
                 },
             );
         }
@@ -157,19 +204,27 @@ impl Mounts {
             .filter(|mount| mount.id == target.mount)
     }
 
-    pub fn click(&mut self, target: &Target) -> Option<Function> {
-        self.mount(target)?.click.clone()
+    pub fn measure(&mut self, target: &Target, since: BuildId) -> Option<Handler> {
+        let mount = self.mount(target)?;
+        let (listener, function) = mount.measure.as_ref()?;
+        (listener.since == since).then(|| mount.handler(function))
     }
 
-    pub fn scroll(&mut self, target: &Target) -> Option<Function> {
-        self.mount(target)?.scroll.clone()
+    pub fn click(&mut self, target: &Target) -> Option<Handler> {
+        let mount = self.mount(target)?;
+        Some(mount.handler(mount.click.as_ref()?))
+    }
+
+    pub fn scroll(&mut self, target: &Target) -> Option<Handler> {
+        let mount = self.mount(target)?;
+        Some(mount.handler(mount.scroll.as_ref()?))
     }
 
     pub fn drag(
         &mut self,
         target: &Target,
         phase: DragPhase,
-    ) -> Result<Option<(Function, AnyUserData)>> {
+    ) -> Result<Option<(Handler, AnyUserData)>> {
         let Some(mount) = self.mount(target) else {
             return Ok(None);
         };
@@ -189,6 +244,6 @@ impl Mounts {
             DragPhase::Update => mount.gesture.clone(),
             DragPhase::End | DragPhase::Cancel => mount.gesture.take(),
         };
-        Ok(gesture.map(|key| (handler.clone(), key)))
+        Ok(gesture.map(|key| (mount.handler(handler), key)))
     }
 }

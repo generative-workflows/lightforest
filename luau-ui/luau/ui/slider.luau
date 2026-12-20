@@ -1,9 +1,16 @@
 local types = require("./internal/types")
 local value = require("./internal/value")
 
+local widths: { [types.Target]: number } = setmetatable({}, { __mode = "k" })
+
+local function onSize(event: types.SizeEvent): ()
+    widths[event.currentTarget] = event.size.width
+end
+
 local function movement(event: types.DragEvent): number
-    local dx = event.position.x - event.origin.x
-    return dx / math.max(event.bounds.width, 1)
+    local width = widths[event.currentTarget]
+    if not width or width <= 0 then return 0 end
+    return (event.position.x - event.origin.x) / width
 end
 
 local function slider(track: (types.SliderTrackProps) -> types.Element, props: types.SliderProps): types.Element
@@ -16,6 +23,7 @@ local function slider(track: (types.SliderTrackProps) -> types.Element, props: t
         value = fraction,
         readout = props.readout,
         dragStart = "immediate",
+        onSize = onSize,
         onDrag = onDrag,
     }
 end

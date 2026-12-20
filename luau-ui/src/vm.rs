@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use gpui::{
-    Bounds, DefiniteLength, Edges, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
+    DefiniteLength, Edges, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
     ScrollSource, TouchPhase, px, relative,
 };
 use lightforest_runtime::Instance;
@@ -17,14 +17,11 @@ use lightforest_ui::layout::Columns;
 
 use crate::icons::IconValue;
 use crate::mounts::{Binding, Mounts};
-use crate::tree::{ElementTree, Flex, Layer, Layout, Node};
-use crate::{Action, Event, ViewConnection};
+use crate::tree::{BuildId, ElementTree, Flex, Layer, Layout, Node};
+use crate::{Action, Event, Measurement, ViewConnection};
 
 // Keep the handle exactly representable as a Luau number (32 + 20 bits).
 const STRIDE: u64 = 1 << 20;
-
-#[derive(Clone, Copy, Default)]
-struct BuildId(u32);
 
 struct Build {
     id: BuildId,
@@ -106,7 +103,7 @@ impl Build {
         })
     }
 
-    fn finish(self, handle: f64, current: &Mounts) -> Result<(ElementTree, Mounts)> {
+    fn finish(self, lua: &Lua, handle: f64, current: &Mounts) -> Result<(ElementTree, Mounts)> {
         let root = self.index(handle)?;
         let mut tree = ElementTree {
             interactions: HashMap::with_capacity(self.bindings.len()),
@@ -114,7 +111,7 @@ impl Build {
             nodes: self.nodes,
             root,
         };
-        let mounts = current.reconcile(&mut tree, self.bindings)?;
+        let mounts = current.reconcile(lua, self.id, &mut tree, self.bindings)?;
         Ok((tree, mounts))
     }
 }
@@ -444,9 +441,6 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
             if props.raw_get::<Value>("id")?.is_nil() {
                 return Err(Error::runtime("scroll requires a nonempty string id"));
             }
-            if !props.raw_get::<Value>("onDrag")?.is_nil() {
-                return Err(Error::runtime("attach onDrag to a child of ui.scroll"));
-            }
             construct(lua, Some(props), |build| {
                 Ok(Node::Scroll(build.children(children, |h| build.index(h))?))
             })
@@ -541,7 +535,8 @@ impl Views {
                 let Some(handler) = live.mounts.click(&target) else {
                     return Ok(());
                 };
-                invoke(instance, handler, Callback::default(), target.key.as_ref()).await?
+                let args = (target.key.as_ref(), handler.target);
+                invoke(instance, handler.function, Callback::default(), args).await?
             }
             Action::Drag(target, event) => {
                 let Some((handler, gesture)) = live.mounts.drag(&target, event.phase)? else {
@@ -550,20 +545,32 @@ impl Views {
                 let drag = LuaDrag {
                     gesture,
                     id: target.key.as_ref(),
+                    target: handler.target,
                     event,
                 };
-                invoke(instance, handler, Callback::default(), drag).await?
+                invoke(instance, handler.function, Callback::default(), drag).await?
             }
-            Action::Scroll(target, bounds, event) => {
+            Action::Measured(target, since, event) => {
+                let Some(handler) = live.mounts.measure(&target, since) else {
+                    return Ok(());
+                };
+                let measured = LuaMeasurement {
+                    id: target.key.as_ref(),
+                    target: handler.target,
+                    event,
+                };
+                invoke(instance, handler.function, Callback::default(), measured).await?
+            }
+            Action::Scroll(target, event) => {
                 let Some(handler) = live.mounts.scroll(&target) else {
                     return Ok(());
                 };
                 let scroll = LuaScroll {
                     id: target.key.as_ref(),
-                    bounds,
+                    target: handler.target,
                     event,
                 };
-                invoke(instance, handler, Callback::default(), scroll).await?
+                invoke(instance, handler.function, Callback::default(), scroll).await?
             }
         };
         if state.notified {
@@ -582,7 +589,12 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
         bindings: Vec::new(),
     };
     let (build, handle) = invoke(instance, live.view.raw_get("build")?, build, ()).await?;
-    let (tree, mounts) = build.finish(handle, &live.mounts)?;
+    let lua = live
+        .view
+        .weak_lua()
+        .try_upgrade()
+        .context("view VM was dropped")?;
+    let (tree, mounts) = build.finish(&lua, handle, &live.mounts)?;
     if live.connection.trees.send(tree).is_ok() {
         live.mounts = mounts;
     }
@@ -596,20 +608,48 @@ fn point(lua: &Lua, p: Point<f32>) -> mlua::Result<Table> {
     Ok(data)
 }
 
+fn event_table(lua: &Lua, id: &str, current_target: AnyUserData) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    data.set("id", id)?;
+    data.set("currentTarget", current_target)?;
+    Ok(data)
+}
+
+struct LuaMeasurement<'a> {
+    id: &'a str,
+    target: AnyUserData,
+    event: Measurement,
+}
+
+impl IntoLua for LuaMeasurement<'_> {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
+        let data = event_table(lua, self.id, self.target)?;
+        let geometry = lua.create_table()?;
+        let (field, size) = match self.event {
+            Measurement::Size(size) => ("size", size),
+            Measurement::Bounds(bounds) => {
+                geometry.set("x", f32::from(bounds.origin.x))?;
+                geometry.set("y", f32::from(bounds.origin.y))?;
+                ("bounds", bounds.size)
+            }
+        };
+        geometry.set("width", f32::from(size.width))?;
+        geometry.set("height", f32::from(size.height))?;
+        geometry.set_readonly(true);
+        data.set(field, geometry)?;
+        Ok(Value::Table(data))
+    }
+}
+
 fn pointer_event(
     lua: &Lua,
     id: &str,
+    target: AnyUserData,
     position: Point<Pixels>,
-    bounds: Bounds<Pixels>,
     modifiers: Modifiers,
 ) -> mlua::Result<Table> {
-    let data = lua.create_table()?;
-    data.set("id", id)?;
+    let data = event_table(lua, id, target)?;
     data.set("position", point(lua, position.map(f32::from))?)?;
-    let rect = point(lua, bounds.origin.map(f32::from))?;
-    rect.set("width", f32::from(bounds.size.width))?;
-    rect.set("height", f32::from(bounds.size.height))?;
-    data.set("bounds", rect)?;
     let keys = lua.create_table()?;
     keys.set("shift", modifiers.shift)?;
     keys.set("control", modifiers.control)?;
@@ -623,13 +663,14 @@ fn pointer_event(
 struct LuaDrag<'a> {
     gesture: AnyUserData,
     id: &'a str,
+    target: AnyUserData,
     event: DragEvent,
 }
 
 impl IntoLua for LuaDrag<'_> {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let event = self.event;
-        let data = pointer_event(lua, self.id, event.position, event.bounds, event.modifiers)?;
+        let data = pointer_event(lua, self.id, self.target, event.position, event.modifiers)?;
         data.set("gesture", self.gesture)?;
         data.set("origin", point(lua, event.origin.map(f32::from))?)?;
         data.set(
@@ -647,14 +688,14 @@ impl IntoLua for LuaDrag<'_> {
 
 struct LuaScroll<'a> {
     id: &'a str,
-    bounds: Bounds<Pixels>,
+    target: AnyUserData,
     event: ScrollEvent,
 }
 
 impl IntoLua for LuaScroll<'_> {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let event = self.event;
-        let data = pointer_event(lua, self.id, event.position, self.bounds, event.modifiers)?;
+        let data = pointer_event(lua, self.id, self.target, event.position, event.modifiers)?;
         let (unit, delta) = match event.delta {
             ScrollDelta::Pixels(p) => ("pixels", point(lua, p.map(f32::from))?),
             ScrollDelta::Lines(p) => ("lines", point(lua, p)?),

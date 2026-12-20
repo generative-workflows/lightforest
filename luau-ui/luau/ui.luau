@@ -9,6 +9,13 @@ export type View = { build: () -> Element }
 export type Icon = types.Icon
 
 --[[
+    An opaque key shared by events from one mounted element. It survives
+    rebuilds while the ID remains in the view. Removing the element releases
+    the key, so a weak-keyed table can keep state for the element's lifetime.
+]]
+export type Target = types.Target
+
+--[[
     An opaque key for one drag. Every event in the drag shares this key across
     rebuilds. Use it in a weak-keyed table to keep temporary state. Removing
     the target or its listener ends delivery silently and releases the VM's key.
@@ -16,14 +23,17 @@ export type Icon = types.Icon
 export type Gesture = types.Gesture
 
 export type Point = types.Point
+export type Size = types.Size
 export type Bounds = types.Bounds
+export type SizeEvent = types.SizeEvent
+export type BoundsEvent = types.BoundsEvent
 export type Modifiers = types.Modifiers
 
 --[[
-    A raw drag sample. The element ID identifies the target, and gesture
-    identifies this drag. Positions are window pixels. Origin and bounds stay
-    fixed at press time. Subtract origin from position on each axis to get
-    total movement. Modifiers describe the keys held for this sample.
+    A raw drag sample. The gesture key identifies this drag across rebuilds.
+    Positions are in window pixels. Subtract the initial press (origin)
+    from position on each axis to get total movement. Modifiers describe
+    the keys held for this sample.
 ]]
 export type DragEvent = types.DragEvent
 
@@ -32,8 +42,8 @@ export type TouchPhase = types.TouchPhase
 export type ScrollSource = types.ScrollSource
 
 --[[
-    Position and target bounds are in window pixels. Delta keeps both axes
-    and the original units. Wheels and trackpads use the "pointer" source.
+    Position is in window pixels. Delta keeps both axes and the original
+    units. Wheels and trackpads use the "pointer" source.
     A wheel may send only "moved" samples.
 ]]
 export type ScrollEvent = types.ScrollEvent
@@ -41,9 +51,15 @@ export type ScrollEvent = types.ScrollEvent
 --[[
     Listeners require an ID unique in the view. Queued events use the latest
     listener for the same mount. Removing an element ends its mount.
+    The id and currentTarget identify the element whose listener is running.
     Clicks and scrolls bubble by default. The innermost draggable element
     owns the drag. Set dragStart to "immediate" to begin on press instead
     of waiting for more than two pixels of movement.
+
+    Choose onSize for dimensions or onBounds to include window position.
+    These events report the first observed value and subsequent changes in
+    pixels. They do not bubble. Replacing the callback continues observation.
+    Removing and reattaching the listener requests a fresh initial reading.
 ]]
 export type Interactions = types.Interactions
 
@@ -84,13 +100,13 @@ export type SliderTrackProps = types.SliderTrackProps
 ]]
 export type ValueEvent = types.ValueEvent
 
---[[ Supply id, value, and onChange. Optional fields include min, max, and diameter. ]]
+--[[ Supply id, value, and onValueChange. Optional fields include min, max, and diameter. ]]
 export type KnobProps = types.KnobProps
 
 --[[ Supply a label and a formatted readout alongside the knob's numeric value. ]]
 export type LabeledKnobProps = types.LabeledKnobProps
 
---[[ Supply id, value, and onChange. Optional fields include min, max, and readout. ]]
+--[[ Supply id, value, and onValueChange. Optional fields include min, max, and readout. ]]
 export type SliderProps = types.SliderProps
 export type ButtonProps = Interactions & { text: string }
 export type GridProps = types.GridProps
@@ -130,7 +146,7 @@ local ui = {}
     Wrap an onClick or onScroll handler to stop that event from bubbling
     to ancestors. Stopping a click still allows a parent drag to start.
 ]]
-function ui.stopEvent<T>(handler: (T) -> ()): types.Stopped<(T) -> ()>
+function ui.stopEvent<A...>(handler: (A...) -> ()): types.Stopped<(A...) -> ()>
     return { handler = handler, propagation = "stop" }
 end
 
@@ -209,7 +225,7 @@ function ui.sparkline(values: {number}, props: Props?): Element
     return native.sparkline(values, props)
 end
 
---[[ Creates a keyed button. A shared click handler receives the button ID. ]]
+--[[ Creates a keyed button. Its click handler receives (id, currentTarget). ]]
 function ui.button(props: ButtonProps): Element
     return native.button(props)
 end
@@ -239,7 +255,7 @@ end
     Drag up or right to increase the value. The range defaults to 0–1 and
     requires min < max. Shift slows subsequent movement to one tenth speed.
     Ctrl snaps to tenths of the range. Escape restores the starting value.
-    Store event.value in onChange and call ui.notify() to redraw linked controls.
+    Store event.value in onValueChange and call ui.notify() to redraw linked controls.
 ]]
 function ui.knob(props: KnobProps): Element
     return knob.plain(ui.dial, props)
@@ -255,7 +271,7 @@ end
     track width spans the range, which defaults to 0–1 and requires min < max.
     Shift slows subsequent movement to one tenth speed. Ctrl snaps to tenths
     of the range. Escape restores the starting value. Store event.value in
-    onChange and call ui.notify() to refresh the track and its readout.
+    onValueChange and call ui.notify() to refresh the track and its readout.
 ]]
 function ui.slider(props: SliderProps): Element
     return slider(ui.sliderTrack, props)
@@ -274,7 +290,6 @@ end
 --[[
     A bounded viewport that scrolls overflowing content on either axis.
     Give it a stable ID. Use flex = "none" on children that should keep their size.
-    Attach drag listeners to children. The viewport accepts clicks and scrolls.
 ]]
 function ui.scroll(children: {Element}, props: ScrollProps): Element
     return native.scroll(children, props)

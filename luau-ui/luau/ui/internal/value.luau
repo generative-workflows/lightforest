@@ -25,9 +25,9 @@ function value.bind(
     local span = max - min
     assert(span > 0 and span < math.huge, "expected a finite increasing range")
     assert(math.abs(props.value) < math.huge, "expected a finite value")
-    assert(type(props.onChange) == "function", "expected an onChange function")
+    assert(type(props.onValueChange) == "function", "expected an onValueChange function")
     local initial = math.clamp(props.value, min, max)
-    local onChange = props.onChange
+    local onValueChange = props.onValueChange
 
     local function onDrag(event: types.DragEvent): ()
         local key = event.gesture
@@ -55,7 +55,7 @@ function value.bind(
         if event.phase == "end" or event.phase == "cancel" then
             gestures[key] = nil
         end
-        onChange({ id = event.id, phase = event.phase, value = result })
+        onValueChange({ id = event.id, phase = event.phase, value = result })
     end
 
     return (initial - min) / span, onDrag

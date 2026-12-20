@@ -19,7 +19,7 @@ local function createView(): ui.View
                 min = -60,
                 max = 12,
                 diameter = 48,
-                onChange = setGain,
+                onValueChange = setGain,
             },
             ui.slider {
                 id = "gain-slider",
@@ -27,7 +27,7 @@ local function createView(): ui.View
                 min = -60,
                 max = 12,
                 readout = string.format("Gain %.1f dB", gain),
-                onChange = setGain,
+                onValueChange = setGain,
             },
         }
     end

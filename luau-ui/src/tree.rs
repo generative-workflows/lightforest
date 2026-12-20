@@ -13,6 +13,9 @@ use crate::icons::IconValue;
 
 const MAX_DEPTH: usize = 256;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub struct BuildId(pub u32);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MountId(pub u64);
 
@@ -34,11 +37,24 @@ pub enum Propagation {
     Stop,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Measure {
+    Size,
+    Bounds,
+}
+
+#[derive(Clone, Copy)]
+pub struct LayoutListener {
+    pub kind: Measure,
+    pub since: BuildId,
+}
+
 pub struct Interactions {
     pub target: Target,
     pub click: Option<Propagation>,
     pub drag: Option<DragStart>,
     pub scroll: Option<Propagation>,
+    pub measure: Option<LayoutListener>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

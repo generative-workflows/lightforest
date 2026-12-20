@@ -243,7 +243,6 @@ fn layout_rejects_invalid_dimensions_children_and_scroll_targets() -> Result<()>
                     assert(not pcall(ui.scroll, {}))
                     assert(not pcall(ui.scroll, {}, {}))
                     assert(not pcall(ui.scroll, {}, { id = "" }))
-                    assert(not pcall(ui.scroll, {}, { id = "list", onDrag = function() end }))
                     assert(not pcall(ui.row, { ui.positioned(child, { top = 8 }) }))
                     assert(not pcall(ui.stack, { ui.positioned(child, { top = math.huge }) }))
                     assert(not pcall(ui.column, { [2] = child }))
@@ -328,11 +327,13 @@ fn queued_click_uses_latest_handler_after_reordering() -> Result<()> {
             r#"
             local ui = require("@test/ui")
             return {createView = function()
-                local step = 0
+                local step, first = 0, nil
                 return {build = function()
                     local snapshot = step
-                    local function select(id)
-                        assert(id == "b")
+                    local function select(id, target)
+                        assert(id == "b" and type(target) == "userdata")
+                        first = first or target
+                        assert(first == target)
                         step = snapshot + 1
                         ui.notify()
                     end
@@ -367,8 +368,15 @@ fn removing_then_reusing_a_key_never_revives_an_old_event() -> Result<()> {
             r#"
             local ui = require("@test/ui")
             return {createView = function()
-                local show = true
-                local function toggle() show = not show; ui.notify() end
+                local show, previous = true, nil
+                local function toggle(id, target)
+                    if id == "viewer" then
+                        assert(target ~= previous)
+                        previous = target
+                    end
+                    show = not show
+                    ui.notify()
+                end
                 return {build = function()
                     local button = ui.button { id = "viewer", text = "remove", onClick = toggle }
                     if show then return button end
@@ -407,6 +415,9 @@ fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Res
                     assert(not pcall(ui.button, { text = "missing", onClick = advance }))
                     assert(not pcall(ui.text, "empty", { id = "", onClick = advance }))
                     assert(not pcall(ui.text, "missing", { onScroll = ui.stopEvent(advance) }))
+                    assert(not pcall(ui.text, "missing", { onSize = advance }))
+                    assert(not pcall(ui.text, "invalid", { id = "x", onBounds = ui.stopEvent(advance) }))
+                    assert(not pcall(ui.text, "both", { id = "x", onSize = advance, onBounds = advance }))
                     assert(not pcall(ui.text, "drag", { id = "x", onDrag = ui.stopEvent(advance) }))
                     assert(not pcall(ui.text, "scroll", { id = "x", onScroll = { handler = advance } }))
                     local first = ui.text("first", { id = "a", onClick = advance })
@@ -434,6 +445,37 @@ fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Res
         assert!(updated.interactions[&updated.root].click.is_none());
         views.dispatch(&mut instance, click).await?;
         assert!(view.trees.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn targets_with_the_same_id_are_local_to_their_view() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            local keys = setmetatable({}, { __mode = "k" })
+            return {keys = keys, createView = function()
+                return {build = function()
+                    return ui.button { id = "same", text = "go", onClick = function(_, target)
+                        keys[target] = true
+                        ui.notify()
+                    end }
+                end}
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut left = Mount::new(1, &mut instance, &mut views).await?;
+        let mut right = Mount::new(2, &mut instance, &mut views).await?;
+        views.dispatch(&mut instance, left.button("go")).await?;
+        views.dispatch(&mut instance, right.button("go")).await?;
+        assert_eq!(weak_key_count(&instance), 2);
+        views
+            .dispatch(&mut instance, Event(left.id, Action::Close))
+            .await?;
+        assert_eq!(weak_key_count(&instance), 1);
         Ok(())
     })
 }
@@ -474,7 +516,160 @@ fn interactive_view<'a>(
 }
 
 #[gpui::test]
-fn scroll_keeps_its_offset_and_viewport_bounds_after_rebuild(cx: &mut TestAppContext) {
+fn size_changes_reach_the_latest_listener_without_replaying_on_rebuild(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local widths = {}
+        return {widths = widths, createView = function()
+            local width, target = 100, nil
+            return {build = function()
+                local expected = width
+                return ui.button {
+                    id = "button", text = "resize", width = width, height = 40,
+                    onSize = function(event)
+                        assert(event.id == "button" and event.currentTarget ~= nil)
+                        target = target or event.currentTarget
+                        assert(event.currentTarget == target)
+                        assert(event.size.width == expected and event.size.height == 40)
+                        assert(event.size.x == nil and table.isfrozen(event.size))
+                        table.insert(widths, expected)
+                        ui.notify()
+                    end,
+                    onClick = function(_, clicked)
+                        assert(clicked == target)
+                        width = 120
+                        ui.notify()
+                    end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let mut dispatch = |cx: &mut VisualTestContext, event| {
+        block_on(views.dispatch(&mut instance, event)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    dispatch(cx, rx.try_recv().unwrap());
+    assert!(rx.is_empty());
+    cx.simulate_click(center, Modifiers::default());
+    dispatch(cx, rx.try_recv().unwrap());
+    dispatch(cx, rx.try_recv().unwrap());
+    assert!(rx.is_empty());
+    let widths: Vec<u32> = instance.exports().get("widths").unwrap();
+    assert_eq!(widths, [100, 120]);
+}
+
+#[gpui::test]
+fn reattaching_on_size_between_frames_reports_the_size_again(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local sizes = {}
+        return {sizes = sizes, createView = function()
+            local enabled = true
+            local function record(event) table.insert(sizes, event.size.width) end
+            return {build = function()
+                return ui.button {
+                    id = "item", text = "toggle", width = 100,
+                    onSize = if enabled then record else nil,
+                    onClick = function() enabled = not enabled; ui.notify() end,
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (view, connection) = cx.update(|cx| {
+        View::new(Default::default(), cx, move |event| {
+            let _ = tx.send(event);
+        })
+    });
+    let mut views = Views::new();
+    let mut mount = block_on(Mount::new(
+        connection.id.as_u64(),
+        &mut instance,
+        &mut views,
+    ))
+    .unwrap();
+    let first = mount.trees.try_recv().unwrap();
+    let click = mount.click(&first, first.root);
+    connection.trees.send(first).unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Host(view));
+    cx.run_until_parked();
+    let initial = rx.try_recv().unwrap();
+    block_on(views.dispatch(&mut instance, initial.clone())).unwrap();
+
+    // The desktop can receive two trees before drawing the next frame.
+    block_on(views.dispatch(&mut instance, click.clone())).unwrap();
+    block_on(views.dispatch(&mut instance, click)).unwrap();
+    let _skipped = mount.trees.try_recv().unwrap();
+    let reattached = mount.trees.try_recv().unwrap();
+    connection.trees.send(reattached).unwrap();
+    cx.run_until_parked();
+
+    // A queued event from the earlier listener must not reach the new one.
+    block_on(views.dispatch(&mut instance, initial)).unwrap();
+    block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    assert!(rx.is_empty());
+    let sizes: Vec<u32> = instance.exports().get("sizes").unwrap();
+    assert_eq!(sizes, [100, 100]);
+}
+
+#[gpui::test]
+fn measured_scroll_receives_its_bounds_before_dragging(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local log = {}
+        return {log = log, createView = function()
+            local frame, target
+            return {build = function()
+                return ui.scroll({ui.rule {height = 240}}, {
+                    id = "list", width = 100, height = 60,
+                    onBounds = function(event)
+                        assert(event.id == "list" and event.currentTarget ~= nil)
+                        frame, target = event.bounds, event.currentTarget
+                        assert(frame.width == 100 and frame.height == 60 and table.isfrozen(frame))
+                        table.insert(log, "bounds")
+                    end,
+                    dragStart = "immediate",
+                    onDrag = function(event)
+                        assert(event.bounds == nil and event.currentTarget == target)
+                        assert(event.origin.x - frame.x == 50)
+                        assert(event.origin.y - frame.y == 30)
+                        table.insert(log, event.phase)
+                    end,
+                })
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    cx.simulate_event(ScrollEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+    while let Ok(event) = rx.try_recv() {
+        block_on(views.dispatch(&mut instance, event)).unwrap();
+    }
+    let log: Vec<String> = instance.exports().get("log").unwrap();
+    assert_eq!(log, ["bounds", "start", "end"]);
+}
+
+#[gpui::test]
+fn scroll_keeps_its_offset_and_child_drags_after_rebuild(cx: &mut TestAppContext) {
     let mut instance = instantiate(
         r#"
         local ui = require("@test/ui")
@@ -482,8 +677,7 @@ fn scroll_keeps_its_offset_and_viewport_bounds_after_rebuild(cx: &mut TestAppCon
         local function click(id) table.insert(log, id) end
         local function scroll(event)
             assert(event.id == "list")
-            assert(event.bounds.width == 120 and event.bounds.height == 60)
-            assert(event.position.y - event.bounds.y == 30)
+            assert(event.bounds == nil)
             table.insert(log, "scroll")
             ui.notify()
         end
@@ -494,7 +688,7 @@ fn scroll_keeps_its_offset_and_viewport_bounds_after_rebuild(cx: &mut TestAppCon
                     rows[i] = ui.rule {
                         id = tostring(i), height = 60, onClick = click,
                         onDrag = function(event)
-                            assert(event.origin.y - event.bounds.y == 30)
+                            assert(event.bounds == nil)
                             table.insert(log, event.phase .. event.id)
                         end,
                     }
@@ -627,8 +821,15 @@ fn clicks_and_scrolls_stop_at_different_ancestors(cx: &mut TestAppContext) {
         r#"
         local ui = require("@test/ui")
         local log = {}
-        local function click(id) table.insert(log, "click " .. id) end
-        local function scroll(e) table.insert(log, "scroll " .. e.id) end
+        local targets = {}
+        local function click(id, currentTarget)
+            targets[currentTarget] = id
+            table.insert(log, "click " .. id)
+        end
+        local function scroll(e)
+            assert(targets[e.currentTarget] == e.id and e.target == nil)
+            table.insert(log, "scroll " .. e.id)
+        end
         return {log = log, createView = function()
             return {build = function()
                 local child = ui.button { id = "play", text = "Play", onClick = click, onScroll = scroll }
@@ -669,31 +870,31 @@ fn clicks_and_scrolls_stop_at_different_ancestors(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scroll_preserves_gpui_samples_and_target_bounds(cx: &mut TestAppContext) {
+fn scroll_preserves_gpui_samples_in_window_coordinates(cx: &mut TestAppContext) {
     let mut instance = instantiate(
         r#"
         local ui = require("@test/ui")
-        local units = {}
-        return {units = units, createView = function()
+        local samples = {}
+        return {samples = samples, createView = function()
             return {build = function()
-                local sample = #units + 1
+                local sample = #samples + 1
                 return ui.dial {
                     id = "gain", value = 0.5, diameter = 60,
                     onScroll = function(e)
                         assert(e.id == "gain")
-                        assert(e.bounds.width == 60 and e.bounds.height == 60)
-                        assert(e.position.x - e.bounds.x == 35)
-                        assert(e.position.y - e.bounds.y == 27)
+                        assert(e.bounds == nil)
                         assert(e.modifiers.control and not e.modifiers.shift)
                         assert(e.modifiers["function"])
                         if sample == 1 then
+                            assert(e.delta.unit == "lines")
                             assert(e.delta.x == 1 and e.delta.y == -2)
                             assert(e.source == "pointer" and e.touchPhase == "moved")
                         else
+                            assert(e.delta.unit == "pixels")
                             assert(e.delta.x == -2.5 and e.delta.y == 0.25)
                             assert(e.source == "touch" and e.touchPhase == "started")
                         end
-                        table.insert(units, e.delta.unit)
+                        table.insert(samples, e.position)
                         ui.notify()
                     end,
                 }
@@ -704,8 +905,9 @@ fn scroll_preserves_gpui_samples_and_target_bounds(cx: &mut TestAppContext) {
     .unwrap();
     let mut views = Views::new();
     let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    let position = center + point(px(5.), px(-3.));
     let wheel = ScrollEvent {
-        position: center + point(px(5.), px(-3.)),
+        position,
         delta: ScrollDelta::Lines(point(1., -2.)),
         modifiers: Modifiers {
             control: true,
@@ -725,8 +927,12 @@ fn scroll_preserves_gpui_samples_and_target_bounds(cx: &mut TestAppContext) {
     for _ in 0..2 {
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
     }
-    let units: Vec<String> = instance.exports().get("units").unwrap();
-    assert_eq!(units, ["lines", "pixels"]);
+    let samples: Vec<Table> = instance.exports().get("samples").unwrap();
+    assert_eq!(samples.len(), 2);
+    for sample in samples {
+        assert_eq!(sample.get::<f32>("x").unwrap(), f32::from(position.x));
+        assert_eq!(sample.get::<f32>("y").unwrap(), f32::from(position.y));
+    }
 }
 
 #[gpui::test]
@@ -775,7 +981,7 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
         local ui = require("@test/ui")
         return {createView = function()
             local step = 0
-            local lastGesture
+            local lastGesture, clicked
             return {build = function()
                 local snapshot = step
                 if step == 6 then
@@ -784,9 +990,14 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
                 local button = ui.button {
                     id = "gain",
                     text = "Drag",
-                    onClick = ui.stopEvent(function(id) assert(id == "gain") end),
+                    onClick = ui.stopEvent(function(id, target)
+                        assert(id == "gain")
+                        clicked = target
+                    end),
                     onDrag = function(event)
-                        assert(event.id == "gain" and event.bounds.width > 0)
+                        assert(event.id == "gain" and event.bounds == nil)
+                        assert(clicked and event.currentTarget == clicked)
+                        assert(event.gesture ~= event.currentTarget)
                         assert(type(event.gesture) == "userdata")
                         if event.phase == "start" then
                             assert(event.gesture ~= lastGesture)
@@ -902,7 +1113,7 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     assert!(matches!(&start.1, Action::Drag(_, e) if e.phase == DragPhase::Start));
     assert!(matches!(&update.1, Action::Drag(_, e) if e.phase == DragPhase::Update));
     block_on(views.dispatch(&mut instance, start)).unwrap();
-    assert_eq!(gesture_count(&instance), 0);
+    assert_eq!(weak_key_count(&instance), 0);
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear(cx));
     assert!(rx.is_empty());
@@ -914,7 +1125,7 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     assert!(rx.is_empty());
 }
 
-fn gesture_count(instance: &Instance) -> usize {
+fn weak_key_count(instance: &Instance) -> usize {
     let keys: Table = instance.exports().get("keys").unwrap();
     let lua = keys.weak_lua().try_upgrade().unwrap();
     lua.gc_collect().unwrap();
@@ -947,7 +1158,7 @@ fn removing_only_the_drag_listener_releases_the_gesture(cx: &mut TestAppContext)
     let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
-    assert_eq!(gesture_count(&instance), 0);
+    assert_eq!(weak_key_count(&instance), 0);
 }
 
 #[gpui::test]
@@ -983,7 +1194,7 @@ fn weak_gesture_keys_live_until_release_cancellation_or_view_close(cx: &mut Test
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
-        assert_eq!(gesture_count(&instance), 1);
+        assert_eq!(weak_key_count(&instance), 1);
         if cancel {
             cx.simulate_keystrokes("escape");
         }
@@ -996,16 +1207,16 @@ fn weak_gesture_keys_live_until_release_cancellation_or_view_close(cx: &mut Test
         };
         assert!(matches!(&finish.1, Action::Drag(_, e) if e.phase == expected));
         block_on(views.dispatch(&mut instance, finish)).unwrap();
-        assert_eq!(gesture_count(&instance), 0);
+        assert_eq!(weak_key_count(&instance), 0);
     }
 
     cx.simulate_mouse_down(center, left, keys);
     let start = rx.try_recv().unwrap();
     let id = start.0;
     block_on(views.dispatch(&mut instance, start)).unwrap();
-    assert_eq!(gesture_count(&instance), 1);
+    assert_eq!(weak_key_count(&instance), 1);
     block_on(views.dispatch(&mut instance, Event(id, Action::Close))).unwrap();
-    assert_eq!(gesture_count(&instance), 0);
+    assert_eq!(weak_key_count(&instance), 0);
 }
 
 #[test]
@@ -1086,12 +1297,12 @@ fn icons_and_composed_controls_keep_their_layout() -> Result<()> {
         local function change() end
         return ui.row {
             ui.icon(icons.tabler.play, nil, { width = 24, height = 24 }),
-            ui.knob { id = "a", value = 0, onChange = change, flex = "none" },
+            ui.knob { id = "a", value = 0, onValueChange = change, flex = "none" },
             ui.labeledKnob {
-                id = "b", label = "Gain", readout = "0", value = 0, onChange = change,
+                id = "b", label = "Gain", readout = "0", value = 0, onValueChange = change,
                 width = 80, flex = "auto",
             },
-            ui.slider { id = "c", value = 0, onChange = change, height = 32, flex = 2 },
+            ui.slider { id = "c", value = 0, onValueChange = change, height = 32, flex = 2 },
         }
     "#,
     )?;
@@ -1252,8 +1463,8 @@ fn bare_visuals_do_not_need_ids_and_controls_validate_their_range() -> Result<()
                 return {build = function()
                     assert(not pcall(ui.dial, {value = 0, diameter = 0}))
                     assert(not pcall(ui.sliderTrack, {value = 0/0}))
-                    assert(not pcall(ui.knob, {value = 1, onChange = error}))
-                    assert(not pcall(ui.slider, {id = "a", value = 1, min = 2, max = 2, onChange = error}))
+                    assert(not pcall(ui.knob, {value = 1, onValueChange = error}))
+                    assert(not pcall(ui.slider, {id = "a", value = 1, min = 2, max = 2, onValueChange = error}))
                     return ui.column {
                         ui.dial { value = 0.25, diameter = 48 },
                         ui.sliderTrack { value = 0.75 },
@@ -1291,10 +1502,10 @@ fn controls_preserve_labels_and_formatted_readouts_when_normalizing_values() -> 
         return ui.column {
             ui.labeledKnob {
                 id = "gain", label = "Gain", readout = "-6 dB",
-                value = -6, min = -12, max = 0, onChange = error,
+                value = -6, min = -12, max = 0, onValueChange = error,
             },
             ui.slider {
-                id = "mix", readout = "75%", value = 75, max = 100, onChange = error,
+                id = "mix", readout = "75%", value = 75, max = 100, onValueChange = error,
             },
         }
     "#,
@@ -1358,11 +1569,11 @@ fn labeled_dial_shares_its_target_with_the_text(cx: &mut TestAppContext) {
     let mut views = Views::new();
     let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
-    let Action::Drag(_, event) = rx.try_recv().unwrap().1 else {
+    let Action::Drag(target, event) = rx.try_recv().unwrap().1 else {
         panic!("expected the labeled dial to receive the press");
     };
-    assert_eq!(event.bounds.size.height, px(28.));
-    assert!(event.bounds.size.width > px(34.), "{:?}", event.bounds);
+    assert_eq!(target.key, "gain");
+    assert_eq!(event.phase, DragPhase::Start);
 }
 
 #[gpui::test]
@@ -1379,7 +1590,7 @@ fn dragging_the_readout_adjusts_the_labeled_knob(cx: &mut TestAppContext) {
                     ui.labeledKnob {
                         id = "gain", label = "Gain", readout = `{gain} dB`,
                         value = gain, min = -20, max = 0,
-                        onChange = function(event)
+                        onValueChange = function(event)
                             assert(event.id == "gain")
                             gain = event.value
                             table.insert(log, {event.phase, gain})
@@ -1429,8 +1640,8 @@ fn knob_and_slider_share_a_luau_value_through_rebuilds(cx: &mut TestAppContext) 
                     ui.notify()
                 end
                 return ui.column {
-                    ui.knob { id = "knob", value = gain, min = -50, max = 50, diameter = 48, onChange = change },
-                    ui.slider { id = "slider", value = gain, min = -50, max = 50, onChange = change },
+                    ui.knob { id = "knob", value = gain, min = -50, max = 50, diameter = 48, onValueChange = change },
+                    ui.slider { id = "slider", value = gain, min = -50, max = 50, onValueChange = change },
                 }
             end}
         end}
@@ -1450,6 +1661,10 @@ fn knob_and_slider_share_a_luau_value_through_rebuilds(cx: &mut TestAppContext) 
     };
     let knob = center - point(px(34.), px(16.));
     let slider = center + point(px(0.), px(24.));
+    let measured = rx.try_recv().unwrap();
+    assert!(matches!(&measured.1, Action::Measured(target, ..) if target.key == "slider"));
+    block_on(views.dispatch(&mut instance, measured)).unwrap();
+    assert!(rx.is_empty());
     let mut step = 0;
     let mut check = |cx: &mut VisualTestContext, id: &str, phase: &str, expected: f64| {
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();

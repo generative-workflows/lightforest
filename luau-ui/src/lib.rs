@@ -8,12 +8,12 @@ mod tree;
 mod view;
 mod vm;
 
-use gpui::{Bounds, EntityId, Pixels, ScrollEvent};
+use gpui::{Bounds, EntityId, Pixels, ScrollEvent, Size};
 use lightforest_runtime::Library;
 use lightforest_ui::gestures::drag::DragEvent;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::tree::{ElementTree, Target};
+use crate::tree::{BuildId, ElementTree, Target};
 
 pub use view::View;
 pub use vm::Views;
@@ -48,10 +48,17 @@ pub struct ViewConnection {
 #[derive(Clone)]
 pub struct Event(EntityId, Action);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Measurement {
+    Size(Size<Pixels>),
+    Bounds(Bounds<Pixels>),
+}
+
 #[derive(Clone)]
 enum Action {
     Click(Target),
     Drag(Target, DragEvent),
-    Scroll(Target, Bounds<Pixels>, ScrollEvent),
+    Scroll(Target, ScrollEvent),
+    Measured(Target, BuildId, Measurement),
     Close,
 }

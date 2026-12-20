@@ -1,10 +1,15 @@
 export type Element = number
 
+export type Target = typeof(newproxy())
 export type Gesture = typeof(newproxy())
 export type Icon = typeof(newproxy())
 
 export type Point = { x: number, y: number }
-export type Bounds = Point & { width: number, height: number }
+export type Size = { read width: number, read height: number }
+export type Bounds = Size & { read x: number, read y: number }
+export type SizeEvent = { id: string, currentTarget: Target, size: Size }
+export type BoundsEvent = { id: string, currentTarget: Target, bounds: Bounds }
+
 export type Modifiers = {
     shift: boolean,
     control: boolean,
@@ -16,10 +21,10 @@ export type Modifiers = {
 export type DragEvent = {
     gesture: Gesture,
     id: string,
+    currentTarget: Target,
     phase: "start" | "update" | "end" | "cancel",
     origin: Point,
     position: Point,
-    bounds: Bounds,
     modifiers: Modifiers,
 }
 
@@ -29,7 +34,7 @@ export type ScrollSource = "pointer" | "touch"
 
 export type ScrollEvent = {
     id: string,
-    bounds: Bounds,
+    currentTarget: Target,
     position: Point,
     delta: ScrollDelta,
     modifiers: Modifiers,
@@ -42,11 +47,10 @@ type Listener<T> = T | Stopped<T>
 
 type Listeners<Id> = {
     read id: Id,
-    onClick: Listener<(id: string) -> ()>?,
+    onSize: ((event: SizeEvent) -> ())?,
+    onBounds: ((event: BoundsEvent) -> ())?,
+    onClick: Listener<(id: string, currentTarget: Target) -> ()>?,
     onScroll: Listener<(event: ScrollEvent) -> ()>?,
-}
-
-type Drag = {
     onDrag: ((event: DragEvent) -> ())?,
     dragStart: ("immediate" | "threshold")?,
 }
@@ -58,9 +62,9 @@ export type Insets = { top: number?, right: number?, bottom: number?, left: numb
 export type Positioned = { read child: Element, read insets: Insets }
 export type Columns = number | { read minWidth: number }
 
-export type ScrollProps = Layout & Listeners<string>
-export type Interactions = Layout & Listeners<string> & Drag
-export type Props = Layout & Listeners<string?> & Drag
+export type Interactions = Layout & Listeners<string>
+export type ScrollProps = Interactions
+export type Props = Layout & Listeners<string?>
 
 type Grid = { columns: Columns, children: {Element} }
 type Dial = { value: number, diameter: number? }
@@ -89,7 +93,7 @@ export type ValueProps = Layout & {
     value: number,
     min: number?,
     max: number?,
-    onChange: (event: ValueEvent) -> (),
+    onValueChange: (event: ValueEvent) -> (),
 }
 
 export type KnobProps = ValueProps & { diameter: number? }

@@ -1,8 +1,7 @@
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Edges, Entity, EntityId,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, ScrollHandle,
-    Stateful, StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder,
-    px, rgb,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, Stateful,
+    StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder, px, rgb,
 };
 use lightforest_ui::components::{
     caption, dial, elapsed_time, label, labeled_dial, level_meter, media_placeholder,
@@ -11,12 +10,12 @@ use lightforest_ui::components::{
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
 use lightforest_ui::icons::icon;
-use lightforest_ui::layout::{column, grid, row, scroll, stack};
+use lightforest_ui::layout::{column, grid, observe_layout, row, scroll, stack};
 use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
-use crate::tree::{ElementTree, Flex, Interactions, Layout, Node, Propagation};
-use crate::{Action, Event, ViewConnection};
+use crate::tree::{ElementTree, Flex, Interactions, Layout, Measure, Node, Propagation};
+use crate::{Action, Event, Measurement, ViewConnection};
 
 impl Layout {
     fn apply<E: Styled + FluentBuilder>(
@@ -113,7 +112,7 @@ impl Drop for View {
 }
 
 impl Render for View {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = div()
             .id(("luau-view", self.id))
             .size_full()
@@ -130,7 +129,7 @@ impl Render for View {
         } else {
             content
         };
-        content.child(self.render_node(tree, tree.root, None, window, cx))
+        content.child(self.render_node(tree, tree.root, None, cx))
     }
 }
 
@@ -144,15 +143,13 @@ impl View {
         tree: &ElementTree,
         index: usize,
         insets: Option<&Edges<Option<Pixels>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let render_child = |&child| self.render_node(tree, child, None, window, cx);
+        let render_child = |&child| self.render_node(tree, child, None, cx);
         let interactions = tree.interactions.get(&index);
         let layout = tree.layouts.get(&index).copied().unwrap_or_default();
         let draggable = interactions.is_some_and(|i| i.drag.is_some());
-        let node = &tree.nodes[index];
-        let element = match node {
+        let element = match &tree.nodes[index] {
             Node::Row(children) => row().children(children.iter().map(render_child)),
             Node::Column(children) => column().children(children.iter().map(render_child)),
             Node::Scroll(children) => {
@@ -160,16 +157,17 @@ impl View {
                 let children = children.iter().map(render_child);
                 let element = scroll(props.target.element_id()).children(children);
                 let element = layout.apply(element, insets);
-                return self.attach_listeners(element, node, props, window, cx);
+                return self.attach_listeners(element, props, cx);
             }
             Node::Grid { columns, children } => grid(*columns)
                 .children(children.iter().map(render_child))
                 .into_div(),
-            Node::Stack(layers) => stack()
-                .children(layers.iter().map(|layer| {
-                    self.render_node(tree, layer.child, layer.insets.as_ref(), window, cx)
-                }))
-                .into_div(),
+            Node::Stack(layers) => {
+                let children = layers
+                    .iter()
+                    .map(|layer| self.render_node(tree, layer.child, layer.insets.as_ref(), cx));
+                stack().children(children).into_div()
+            }
             Node::Text(text) => div().child(text.clone()),
             Node::Title(text) => title(&self.theme, text.clone()),
             Node::Label(text) => label(&self.theme, text.clone()),
@@ -225,16 +223,14 @@ impl View {
             return element.into_any_element();
         };
         let element = element.id(props.target.element_id());
-        self.attach_listeners(element, node, props, window, cx)
+        self.attach_listeners(element, props, cx)
     }
 
     fn attach_listeners(
         &self,
         mut element: Stateful<Div>,
-        node: &Node,
         props: &Interactions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         if let Some(start) = props.drag {
             let target = props.target.clone();
@@ -258,26 +254,32 @@ impl View {
                 view.dispatch(Action::Click(target.clone()));
             }));
         }
-        if matches!(node, Node::Scroll(_)) || props.scroll.is_some() {
-            let handle =
-                window.use_keyed_state(props.target.element_id(), cx, |_, _| ScrollHandle::new());
-            let handle = handle.read(cx).clone();
-            element = element.track_scroll(&handle);
-            if let Some(propagation) = props.scroll {
-                let target = props.target.clone();
-                element =
-                    element.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                        if propagation == Propagation::Stop {
-                            cx.stop_propagation();
-                        }
-                        view.dispatch(Action::Scroll(
-                            target.clone(),
-                            handle.bounds(),
-                            event.clone(),
-                        ));
-                    }));
-            }
+        if let Some(propagation) = props.scroll {
+            let target = props.target.clone();
+            element = element.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                if propagation == Propagation::Stop {
+                    cx.stop_propagation();
+                }
+                view.dispatch(Action::Scroll(target.clone(), event.clone()));
+            }));
         }
-        element.into_any_element()
+        let Some(listener) = props.measure else {
+            return element.into_any_element();
+        };
+        let target = props.target.clone();
+        observe_layout(
+            element,
+            move |bounds| {
+                let value = match listener.kind {
+                    Measure::Size => Measurement::Size(bounds.size),
+                    Measure::Bounds => Measurement::Bounds(bounds),
+                };
+                (listener.since, value)
+            },
+            cx.listener(move |view, &(since, value), _, _| {
+                view.dispatch(Action::Measured(target.clone(), since, value));
+            }),
+        )
+        .into_any_element()
     }
 }
