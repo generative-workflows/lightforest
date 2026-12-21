@@ -1,15 +1,21 @@
+use std::time::{Duration, Instant};
+
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Render, Styled, Window, actions, div,
+    AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, ScrollEvent, Styled,
+    Window, actions, div, px,
 };
 use lightforest_ui::gestures::drag::DragHandle;
-use lightforest_ui::layout::row;
+use lightforest_ui::layout::{observe_layout, row};
 use lightforest_ui::theme::Theme;
-use lightforest_workspace::layout::{Direction, Layout, RegionId};
+use lightforest_workspace::layout::{Direction, Layout, Rect, RegionId, Surface};
 use lightforest_workspace::sidebar::sidebar;
-use lightforest_workspace::space::{Space, space};
+use lightforest_workspace::space::{RegionDroppedOutside, Space, space};
 
-use super::navigation::Navigation;
+use super::navigation::{Navigation, workspace_rail};
+use super::palette::Palette;
+use super::shortcuts::{self, Command};
+use super::workspaces::{COUNT, Workspaces};
 use crate::extensions::Extensions;
 use crate::region::Region;
 
@@ -20,9 +26,14 @@ pub struct Desktop {
     navigation: Navigation,
     drags: DragHandle,
     space: Entity<Space>,
+    workspaces: Workspaces,
+    bounds: Bounds<Pixels>,
+    targets: [Bounds<Pixels>; COUNT],
+    focus: FocusHandle,
+    palette: Option<Palette>,
+    last_send: Option<Instant>,
     regions: [(RegionId, Entity<Region>); 2],
     extensions: Entity<Extensions>,
-    focus: FocusHandle,
 }
 
 impl Desktop {
@@ -34,8 +45,25 @@ impl Desktop {
         let extensions = cx.new(|_| Extensions::discover(theme));
         cx.observe(&extensions, |_, _, cx| cx.notify()).detach();
         cx.bind_keys([KeyBinding::new("ctrl-r", ReloadExtension, None)]);
-        let space = Space::new(layout, window, cx);
-        cx.observe(&space, |_, _, cx| cx.notify()).detach();
+        let space = Space::new(layout.clone(), window, cx);
+        cx.observe(&space, |desktop, space, cx| {
+            desktop.workspaces.commit(space.read(cx).layout());
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&space, |desktop, _, event: &RegionDroppedOutside, cx| {
+            if let Some(target) = desktop
+                .targets
+                .iter()
+                .position(|b| b.contains(&event.position))
+            {
+                desktop
+                    .workspaces
+                    .transfer(event.region, target, true, desktop.surface());
+                desktop.show_layout(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -43,10 +71,125 @@ impl Desktop {
             navigation: Navigation::default(),
             drags: DragHandle::new(cx),
             space,
+            workspaces: Workspaces::new(layout),
+            bounds: Bounds::default(),
+            targets: [Bounds::default(); COUNT],
             focus,
+            palette: None,
+            last_send: None,
             regions,
             extensions,
         }
+    }
+
+    fn surface(&self) -> Surface {
+        Surface {
+            bounds: Rect {
+                w: self.bounds.size.width.into(),
+                h: self.bounds.size.height.into(),
+                ..Default::default()
+            },
+            gap: self.theme.gap.into(),
+        }
+    }
+
+    fn run(&mut self, command: Command, cx: &mut Context<Self>) {
+        use Command::*;
+        let surface = self.surface();
+        let previous = self.palette.take();
+        let spaces = &mut self.workspaces;
+        match command {
+            Overview if !matches!(previous, Some(Palette::Overview(_))) => {
+                self.palette = Some(Palette::Overview(spaces.active()))
+            }
+            Help if !matches!(previous, Some(Palette::Help)) => self.palette = Some(Palette::Help),
+            Dismiss | Overview | Help => {}
+            Undo => spaces.undo(),
+            Redo => spaces.redo(),
+            Switch(i) => spaces.switch(i),
+            CycleWorkspace(delta) => {
+                spaces.switch((spaces.active() as i32 + delta).rem_euclid(COUNT as i32) as usize)
+            }
+            Send(i) | SendSilent(i) => {
+                if let Some(id) = spaces.layout().focused() {
+                    spaces.transfer(id, i, matches!(command, Send(_)), surface);
+                }
+            }
+            _ => spaces.adjust(command, surface),
+        }
+        self.show_layout(cx);
+    }
+
+    fn show_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = self.workspaces.layout().clone();
+        self.space
+            .update(cx, |space, cx| space.set_layout(layout, cx));
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let command = if let Some(command) = shortcuts::command(&event.keystroke) {
+            command
+        } else if let Some(palette) = &mut self.palette {
+            let Some(command) = palette.key(key) else {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            };
+            command
+        } else if key == "escape" && self.workspaces.layout().maximized() {
+            Command::Fullscreen
+        } else {
+            return;
+        };
+        if !event.is_held
+            || matches!(
+                command,
+                Command::Move(_) | Command::Resize(_) | Command::Focus(_)
+            )
+        {
+            self.run(command, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn actions(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let p = event.position - self.bounds.origin;
+        let mut layout = self.workspaces.layout().clone();
+        if let Some((id, _)) = layout
+            .frames(self.surface())
+            .into_iter()
+            .rev()
+            .find(|(_, r)| r.contains([p.x.into(), p.y.into()]))
+        {
+            layout.focus(id);
+            self.workspaces.commit(&layout);
+            self.palette = Some(Palette::Actions(0));
+            window.focus(&self.focus, cx);
+            self.show_layout(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keys = event.modifiers;
+        if !keys.shift || keys.control || !shortcuts::modified(&keys) {
+            return;
+        }
+        cx.stop_propagation();
+        let y = f32::from(event.delta.pixel_delta(px(32.)).y);
+        let now = cx.background_executor().now();
+        if y.abs() < 0.5
+            || self
+                .last_send
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(145))
+        {
+            return;
+        }
+        self.last_send = Some(now);
+        let step = if y < 0. { 1 } else { COUNT - 1 };
+        self.run(Command::Send((self.workspaces.active() + step) % COUNT), cx);
     }
 
     fn focused_region(&self, cx: &Context<Self>) -> Option<&Entity<Region>> {
@@ -58,13 +201,24 @@ impl Desktop {
     }
 
     fn render_navigation(&self, cx: &Context<Self>) -> impl IntoElement {
-        let rail = self.navigation.rail(
-            &self.theme,
-            cx.listener(|desktop, tool, _, cx| {
-                desktop.navigation.select(*tool);
-                cx.notify();
-            }),
-        );
+        let rail = self
+            .navigation
+            .rail(
+                &self.theme,
+                cx.listener(|desktop, tool, _, cx| {
+                    desktop.navigation.select(*tool);
+                    cx.notify();
+                }),
+            )
+            .child(workspace_rail(
+                &self.theme,
+                &self.workspaces,
+                cx.listener(|desktop, command, window, cx| {
+                    window.focus(&desktop.focus, cx);
+                    desktop.run(*command, cx);
+                }),
+                cx.listener(|desktop, &(i, bounds), _, _| desktop.targets[i] = bounds),
+            ));
         sidebar(
             &self.theme,
             self.navigation.sidebar,
@@ -84,7 +238,27 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let gap = self.theme.gap;
+        let workspace = observe_layout(
+            div()
+                .id("workspace")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(space(&self.space, &self.theme).regions(self.regions.clone()))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_scroll(cx.listener(Self::wheel))
+                        .on_mouse_down(MouseButton::Right, cx.listener(Self::actions)),
+                ),
+            move |bounds| bounds.dilate(-gap),
+            cx.listener(|desktop, bounds: &Bounds<Pixels>, _, _| desktop.bounds = *bounds),
+        );
         row()
+            .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desktop, _: &ReloadExtension, _, cx| {
                 if let Some(region) = desktop.focused_region(cx) {
@@ -93,17 +267,20 @@ impl Render for Desktop {
                         .update(cx, |ext, cx| ext.reload_region(region, cx));
                 }
             }))
+            .on_key_down(cx.listener(Self::key))
             .size_full()
             .bg(self.theme.canvas)
             .child(self.drags.tracker())
             .child(self.render_navigation(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(space(&self.space, &self.theme).regions(self.regions.clone())),
-            )
+            .child(workspace)
+            .children(self.palette.map(|palette| {
+                palette.render(
+                    self.theme,
+                    &self.workspaces,
+                    self.surface(),
+                    cx.listener(|desktop, command, _, cx| desktop.run(*command, cx)),
+                )
+            }))
     }
 }
 
