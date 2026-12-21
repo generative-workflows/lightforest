@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
-use gpui::SharedString;
+use gpui::{
+    Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TouchPhase,
+};
 use lightforest_runtime::mlua::{
-    self, AnyUserData, Error, FromLua, Function, Lua, LuaString, Table, Value,
+    self, AnyUserData, Error, FromLua, Function, IntoLuaMulti, Lua, LuaString, MultiValue, Table,
+    Value,
 };
 use lightforest_ui::gestures::drag::{DragPhase, DragStart};
 
 use crate::tree::{
-    BuildId, ElementTree, Interactions, LayoutListener, Measure, MountId, Propagation, Scroll,
-    Target,
+    BuildId, Interactions, LayoutListener, Measure, MountId, NodeIndex, Propagation, Scroll, Target,
 };
+use crate::{Input, Measurement};
 
 struct Listener {
     handler: Function,
@@ -104,11 +107,6 @@ impl Binding {
 struct EventTarget;
 struct Gesture;
 
-pub struct Handler {
-    pub function: Function,
-    pub target: AnyUserData,
-}
-
 struct Mount {
     id: MountId,
     target: AnyUserData,
@@ -117,15 +115,6 @@ struct Mount {
     wheel: Option<Function>,
     gesture: Option<AnyUserData>,
     measure: Option<(LayoutListener, Function)>,
-}
-
-impl Mount {
-    fn handler(&self, function: &Function) -> Handler {
-        Handler {
-            function: function.clone(),
-            target: self.target.clone(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -140,16 +129,12 @@ impl Mounts {
         &self,
         lua: &Lua,
         build: BuildId,
-        tree: &mut ElementTree,
-        bindings: Vec<(usize, Binding)>,
+        interactions: &mut HashMap<NodeIndex, Interactions>,
+        bindings: Vec<(NodeIndex, Binding)>,
     ) -> Result<Self> {
-        let reachable = tree.validate()?;
         let mut next = self.next;
         let mut elements = HashMap::with_capacity(bindings.len());
         for (index, binding) in bindings {
-            if !reachable[index] {
-                continue;
-            }
             let Binding {
                 key,
                 click,
@@ -177,7 +162,7 @@ impl Mounts {
                 };
                 (listener, function)
             });
-            tree.interactions.insert(
+            interactions.insert(
                 index,
                 Interactions {
                     target: Target {
@@ -207,52 +192,155 @@ impl Mounts {
         Ok(Self { elements, next })
     }
 
-    fn mount(&mut self, target: &Target) -> Option<&mut Mount> {
-        self.elements
-            .get_mut(&target.key)
-            .filter(|mount| mount.id == target.mount)
-    }
-
-    pub fn measure(&mut self, target: &Target, since: BuildId) -> Option<Handler> {
-        let mount = self.mount(target)?;
-        let (listener, function) = mount.measure.as_ref()?;
-        (listener.since == since).then(|| mount.handler(function))
-    }
-
-    pub fn click(&mut self, target: &Target) -> Option<Handler> {
-        let mount = self.mount(target)?;
-        Some(mount.handler(mount.click.as_ref()?))
-    }
-
-    pub fn wheel(&mut self, target: &Target) -> Option<Handler> {
-        let mount = self.mount(target)?;
-        Some(mount.handler(mount.wheel.as_ref()?))
-    }
-
-    pub fn drag(
+    /// Queued input follows the latest handler, but never a replacement mount.
+    pub fn resolve(
         &mut self,
-        target: &Target,
-        phase: DragPhase,
-    ) -> Result<Option<(Handler, AnyUserData)>> {
-        let Some(mount) = self.mount(target) else {
+        target: Target,
+        input: Input,
+    ) -> Result<Option<(Function, MultiValue)>> {
+        let Some(mount) = self
+            .elements
+            .get_mut(&target.key)
+            .filter(|m| m.id == target.mount)
+        else {
             return Ok(None);
         };
-        let Some(handler) = &mount.drag else {
+        let handler = match &input {
+            Input::Click => mount.click.as_ref(),
+            Input::Wheel(_) => mount.wheel.as_ref(),
+            Input::Drag(_) => mount.drag.as_ref(),
+            Input::Measured(since, _) => mount
+                .measure
+                .as_ref()
+                .filter(|(listener, _)| listener.since == *since)
+                .map(|(_, handler)| handler),
+        };
+        let Some(handler) = handler else {
             return Ok(None);
         };
-        let gesture = match phase {
-            DragPhase::Start => {
-                let lua = handler
-                    .weak_lua()
-                    .try_upgrade()
-                    .context("view VM was dropped")?;
-                let key = lua.create_any_userdata(Gesture)?;
-                mount.gesture = Some(key.clone());
-                Some(key)
+        let lua = handler
+            .weak_lua()
+            .try_upgrade()
+            .context("view VM was dropped")?;
+        let id = target.key.as_ref();
+        let current = mount.target.clone();
+        let args = match input {
+            Input::Click => (id, current).into_lua_multi(&lua)?,
+            Input::Measured(_, event) => {
+                measurement(&lua, id, current, event)?.into_lua_multi(&lua)?
             }
-            DragPhase::Update => mount.gesture.clone(),
-            DragPhase::End | DragPhase::Cancel => mount.gesture.take(),
+            Input::Wheel(event) => wheel(&lua, id, current, event)?.into_lua_multi(&lua)?,
+            Input::Drag(event) => {
+                let gesture = match event.phase {
+                    DragPhase::Start => {
+                        let key = lua.create_any_userdata(Gesture)?;
+                        mount.gesture = Some(key.clone());
+                        Some(key)
+                    }
+                    DragPhase::Update => mount.gesture.clone(),
+                    DragPhase::End | DragPhase::Cancel => mount.gesture.take(),
+                };
+                let Some(gesture) = gesture else {
+                    return Ok(None);
+                };
+                let data = pointer_event(&lua, id, current, event.position, event.modifiers)?;
+                data.set("gesture", gesture)?;
+                data.set("origin", point(&lua, event.origin.map(f32::from))?)?;
+                data.set(
+                    "phase",
+                    match event.phase {
+                        DragPhase::Start => "start",
+                        DragPhase::Update => "update",
+                        DragPhase::End => "end",
+                        DragPhase::Cancel => "cancel",
+                    },
+                )?;
+                data.into_lua_multi(&lua)?
+            }
         };
-        Ok(gesture.map(|key| (mount.handler(handler), key)))
+        Ok(Some((handler.clone(), args)))
     }
+}
+
+fn point(lua: &Lua, p: Point<f32>) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    data.set("x", p.x)?;
+    data.set("y", p.y)?;
+    Ok(data)
+}
+
+fn event_table(lua: &Lua, id: &str, current_target: AnyUserData) -> mlua::Result<Table> {
+    let data = lua.create_table()?;
+    data.set("id", id)?;
+    data.set("currentTarget", current_target)?;
+    Ok(data)
+}
+
+fn measurement(
+    lua: &Lua,
+    id: &str,
+    target: AnyUserData,
+    event: Measurement,
+) -> mlua::Result<Table> {
+    let data = event_table(lua, id, target)?;
+    let geometry = lua.create_table()?;
+    let (field, size) = match event {
+        Measurement::Size(size) => ("size", size),
+        Measurement::Bounds(bounds) => {
+            geometry.set("x", f32::from(bounds.origin.x))?;
+            geometry.set("y", f32::from(bounds.origin.y))?;
+            ("bounds", bounds.size)
+        }
+    };
+    geometry.set("width", f32::from(size.width))?;
+    geometry.set("height", f32::from(size.height))?;
+    geometry.set_readonly(true);
+    data.set(field, geometry)?;
+    Ok(data)
+}
+
+fn pointer_event(
+    lua: &Lua,
+    id: &str,
+    target: AnyUserData,
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+) -> mlua::Result<Table> {
+    let data = event_table(lua, id, target)?;
+    data.set("position", point(lua, position.map(f32::from))?)?;
+    let keys = lua.create_table()?;
+    keys.set("shift", modifiers.shift)?;
+    keys.set("control", modifiers.control)?;
+    keys.set("alt", modifiers.alt)?;
+    keys.set("platform", modifiers.platform)?;
+    keys.set("function", modifiers.function)?;
+    data.set("modifiers", keys)?;
+    Ok(data)
+}
+
+fn wheel(lua: &Lua, id: &str, target: AnyUserData, event: ScrollEvent) -> mlua::Result<Table> {
+    let data = pointer_event(lua, id, target, event.position, event.modifiers)?;
+    let (unit, delta) = match event.delta {
+        ScrollDelta::Pixels(p) => ("pixels", point(lua, p.map(f32::from))?),
+        ScrollDelta::Lines(p) => ("lines", point(lua, p)?),
+    };
+    delta.set("unit", unit)?;
+    data.set("delta", delta)?;
+    data.set(
+        "touchPhase",
+        match event.touch_phase {
+            TouchPhase::Started => "started",
+            TouchPhase::Moved => "moved",
+            TouchPhase::Ended => "ended",
+            TouchPhase::Cancelled => "cancelled",
+        },
+    )?;
+    data.set(
+        "source",
+        match event.source {
+            ScrollSource::Pointer => "pointer",
+            ScrollSource::Touch => "touch",
+        },
+    )?;
+    Ok(data)
 }

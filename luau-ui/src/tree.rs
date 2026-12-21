@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use gpui::{Axis, DefiniteLength, Edges, ElementId, Overflow, Pixels, Point, Rgba, SharedString};
+use gpui::{Axis, DefiniteLength, Edges, Overflow, Pixels, Point, Rgba, SharedString};
 use lightforest_ui::components::{MediaStatus, PlotSamples};
 use lightforest_ui::gestures::drag::DragStart;
 use lightforest_ui::layout::Columns;
@@ -16,6 +16,11 @@ const MAX_DEPTH: usize = 256;
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct BuildId(pub u32);
 
+/// A position in a single element tree.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct NodeIndex(pub usize);
+
+/// An element's identity across consecutive builds of one view.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct MountId(pub u64);
 
@@ -23,12 +28,6 @@ pub struct MountId(pub u64);
 pub struct Target {
     pub key: SharedString,
     pub mount: MountId,
-}
-
-impl Target {
-    pub fn element_id(&self) -> ElementId {
-        ("mount", self.mount.0).into()
-    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -81,7 +80,7 @@ impl Layout {
 }
 
 pub struct Layer {
-    pub child: usize,
+    pub child: NodeIndex,
     pub insets: Option<Edges<Option<Pixels>>>,
 }
 
@@ -98,13 +97,29 @@ pub enum ScrollRequest {
 }
 
 pub enum Node {
-    Row(Vec<usize>),
-    Column(Vec<usize>),
+    Leaf(Visual),
+    Row(Vec<NodeIndex>),
+    Column(Vec<NodeIndex>),
     Stack(Vec<Layer>),
     Grid {
         columns: Columns,
-        children: Vec<usize>,
+        children: Vec<NodeIndex>,
     },
+    FooterPanel(Vec<NodeIndex>),
+    TrackGrid {
+        divisions: usize,
+        content: Option<NodeIndex>,
+    },
+    ClipFace {
+        text: String,
+        color: Rgba,
+        selected: bool,
+        fades: [f32; 2],
+        preview: Option<NodeIndex>,
+    },
+}
+
+pub enum Visual {
     Text(String),
     Title(String),
     Label(String),
@@ -115,7 +130,6 @@ pub enum Node {
     BranchHeader(String, bool),
     GroupHeader(String, bool),
     FooterGrip,
-    FooterPanel(Vec<usize>),
     ControlStrip,
     ControlTab(String, bool),
     ChoiceTab(String, bool),
@@ -147,10 +161,6 @@ pub enum Node {
     },
     SeekTrack(f32),
     TimeScale(Vec<String>),
-    TrackGrid {
-        divisions: usize,
-        content: Option<usize>,
-    },
     Playhead {
         value: f32,
         cap: bool,
@@ -159,13 +169,6 @@ pub enum Node {
         text: String,
         color: Rgba,
         selected: bool,
-    },
-    ClipFace {
-        text: String,
-        color: Rgba,
-        selected: bool,
-        fades: [f32; 2],
-        preview: Option<usize>,
     },
     PeakEnvelope {
         peaks: PlotSamples<Arc<[f32]>>,
@@ -210,10 +213,10 @@ pub enum Node {
 }
 
 pub struct ElementTree {
-    pub interactions: HashMap<usize, Interactions>,
-    pub layouts: HashMap<usize, Layout>,
+    pub interactions: HashMap<NodeIndex, Interactions>,
+    pub layouts: HashMap<NodeIndex, Layout>,
     pub nodes: Vec<Node>,
-    pub root: usize,
+    pub root: NodeIndex,
 }
 
 impl ElementTree {
@@ -225,16 +228,16 @@ impl ElementTree {
     }
 }
 
-fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) -> Result<()> {
+fn validate_node(nodes: &[Node], index: NodeIndex, seen: &mut [bool], depth: usize) -> Result<()> {
     ensure!(
         depth <= MAX_DEPTH,
         "element tree exceeds {MAX_DEPTH} levels"
     );
-    let visited = seen.get_mut(index).context("invalid child index")?;
+    let visited = seen.get_mut(index.0).context("invalid child index")?;
     ensure!(!*visited, "an element can only appear once in a tree");
     *visited = true;
     let visit = |child| validate_node(nodes, child, seen, depth + 1);
-    match &nodes[index] {
+    match &nodes[index.0] {
         Node::Row(children)
         | Node::Column(children)
         | Node::FooterPanel(children)
@@ -244,6 +247,6 @@ fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) 
         | Node::ClipFace {
             preview: content, ..
         } => content.iter().copied().try_for_each(visit),
-        _ => Ok(()),
+        Node::Leaf(_) => Ok(()),
     }
 }

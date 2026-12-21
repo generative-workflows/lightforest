@@ -1,31 +1,34 @@
-local types = require("./internal/types")
+local ui = require("@lib/ui")
 
-type Element = types.Element
-type Props = types.Props
-type Layout = ({Element}, Props?) -> Element
-type Native = {
-    read notify: () -> (),
-    read column: Layout,
-    read row: Layout,
-    read stack: ({ read [number]: Element | types.Positioned }, Props?) -> Element,
-    read scrollThumb: (types.Axis, boolean, Props) -> Element,
-    read footerGrip: (Props) -> Element,
-    read footerPanel: Layout,
+export type Axis = "vertical" | "horizontal"
+export type ScrollbarProps = ui.Dimensions & {
+    id: string,
+    scrollHandle: ui.ScrollHandle,
+    children: {ui.Element},
+    axis: Axis?,
 }
+
+type Layout = ({ui.Element}, ui.Props?) -> ui.Element
+
+type Native = {
+    scrollThumb: (Axis, boolean, ui.Props) -> ui.Element,
+}
+
+local native: Native = ...
+local scroll = {}
 
 -- A handle is private to one viewport and remains available during build,
 -- when there is no event.currentTarget yet.
 type Measurements = {
-    frame: types.Bounds?,
-    content: types.Bounds?,
-    height: number?,
+    frame: ui.Bounds?,
+    content: ui.Bounds?,
 }
-local measured: { [types.ScrollHandle]: Measurements } = setmetatable({}, { __mode = "k" })
-local dragging: { [types.ScrollHandle]: types.Gesture } = setmetatable({}, { __mode = "kv" })
-local grabs: { [types.Gesture]: number } = setmetatable({}, { __mode = "k" })
-local starts: { [types.Gesture]: number } = setmetatable({}, { __mode = "k" })
+local measured: { [ui.ScrollHandle]: Measurements } = setmetatable({}, { __mode = "k" })
+local dragging: { [ui.ScrollHandle]: ui.Gesture } = setmetatable({}, { __mode = "kv" })
+local grabs: { [ui.Gesture]: number } = setmetatable({}, { __mode = "k" })
+local starts: { [ui.Gesture]: number } = setmetatable({}, { __mode = "k" })
 
-local function measurements(handle: types.ScrollHandle): Measurements
+local function measurements(handle: ui.ScrollHandle): Measurements
     local state = measured[handle]
     if state then return state end
     assert(handle ~= nil, "keep one scrollHandle per scrollbar")
@@ -35,9 +38,9 @@ local function measurements(handle: types.ScrollHandle): Measurements
 end
 
 local function scrollbarTrack(
-    native: Native, id: string, handle: types.ScrollHandle, axis: types.Axis,
-    frame: types.Bounds, body: types.Bounds
-): types.Positioned?
+    id: string, handle: ui.ScrollHandle, axis: Axis,
+    frame: ui.Bounds, body: ui.Bounds
+): ui.Positioned?
     local vertical = axis == "vertical"
     local length = if vertical then frame.height else frame.width
     local extent = if vertical then body.height else body.width
@@ -51,7 +54,7 @@ local function scrollbarTrack(
     local scale = (length - thumb) / (extent - length)
     local top = math.clamp(offset * scale, 0, length - thumb)
 
-    local function drag(event: types.DragEvent): ()
+    local function drag(event: ui.DragEvent): ()
         local key = event.gesture
         if event.phase == "start" then
             starts[key] = offset
@@ -72,13 +75,13 @@ local function scrollbarTrack(
         end
         value = math.clamp(value, 0, extent - length)
         handle:scrollTo(if vertical then { x = 0, y = value } else { x = value, y = 0 })
-        native.notify()
+        ui.notify()
     end
 
     local grip = native.scrollThumb(axis, dragging[handle] ~= nil, {
         width = if vertical then nil else thumb, height = if vertical then thumb else nil,
     })
-    local track = native.stack({ {
+    local track = ui.stack({ {
         child = grip,
         insets = if vertical then { top = top, right = 0 } else { left = top, bottom = 0 },
     } }, {
@@ -91,24 +94,26 @@ local function scrollbarTrack(
     }
 end
 
-local scrolling = {}
-
-function scrolling.bar(native: Native, props: types.ScrollbarProps): Element
+--[[
+    Scroll children vertically or horizontally with a draggable thumb. Keep a separate
+    ui.scrollHandle() per scrollbar across builds. The default axis is vertical.
+]]
+function scroll.bar(props: ScrollbarProps): ui.Element
     local axis = props.axis or "vertical"
     assert(axis == "vertical" or axis == "horizontal", "expected a vertical or horizontal scrollbar")
     local vertical = axis == "vertical"
     local id, handle = props.id, props.scrollHandle
     local state = measurements(handle)
-    local function measure(event: types.BoundsEvent): ()
+    local function measure(event: ui.BoundsEvent): ()
         if event.id == id then
             state.frame = event.bounds
         else
             state.content = event.bounds
         end
-        if state.frame and state.content then native.notify() end
+        if state.frame and state.content then ui.notify() end
     end
 
-    local layout: Layout = if vertical then native.column else native.row
+    local layout: Layout = if vertical then ui.column else ui.row
     local content = layout(props.children, {
         id = id .. "/content", flex = "none", onBounds = measure,
         width = if vertical then "full" else nil, height = if vertical then nil else "full",
@@ -119,53 +124,15 @@ function scrolling.bar(native: Native, props: types.ScrollbarProps): Element
         overflowX = if vertical then "hidden" else "scroll",
     })
 
-    local layers: {Element | types.Positioned} = { viewport }
+    local layers: {ui.Element | ui.Positioned} = { viewport }
     local frame, body = state.frame, state.content
     if frame and body then
-        local track = scrollbarTrack(native, id, handle, axis, frame, body)
+        local track = scrollbarTrack(id, handle, axis, frame, body)
         if track then table.insert(layers, track) end
     end
-    return native.stack(layers, {
+    return ui.stack(layers, {
         width = props.width or "full", height = props.height or "full", flex = props.flex,
     })
 end
 
-function scrolling.footer(native: Native, props: types.NavigationFooterProps): Element
-    local state = measurements(props.scrollHandle)
-    local id, change = props.id, props.onHeightChange
-    assert(type(change) == "function", "expected an onHeightChange function")
-    local requested = props.footerHeight
-    assert(requested >= 0 and requested < math.huge, "expected a finite nonnegative footerHeight")
-    local limit = if state.height then state.height * 0.7 else requested
-    local height = math.min(requested, limit)
-    local function resize(event: types.DragEvent): ()
-        local key = event.gesture
-        if event.phase == "start" then starts[key] = requested end
-        local initial = starts[key]
-        if not initial then return end
-        local value = initial
-        if event.phase == "update" or event.phase == "end" then
-            value = math.min(limit, math.max(32, math.min(initial, limit) + event.origin.y - event.position.y))
-        end
-        if event.phase == "end" or event.phase == "cancel" then starts[key] = nil end
-        change({ id = id, phase = event.phase, value = value })
-    end
-    local body = scrolling.bar(native, {
-        id = props.id .. "/list", scrollHandle = props.scrollHandle, children = props.children, flex = 1,
-    })
-    return native.column({
-        body,
-        native.footerGrip({ id = props.id .. "/grip", onDrag = resize }),
-        native.footerPanel({ props.footer }, { height = height }),
-    }, {
-        id = props.id, width = props.width or "full", height = props.height or "full", flex = props.flex,
-        onSize = function(event)
-            if state.height ~= event.size.height then
-                state.height = event.size.height
-                native.notify()
-            end
-        end,
-    })
-end
-
-return table.freeze(scrolling)
+return table.freeze(scroll)

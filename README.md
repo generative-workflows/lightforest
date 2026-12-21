@@ -104,6 +104,51 @@ The worker processes callbacks serially. If GPUI still has a tree to render,
 further notifications for that mount produce one rebuild with the latest state
 after GPUI consumes the tree. Other mounts can continue independently.
 
+## Compose a view
+
+Start with `@app/ui` for text, buttons, icons, layout, input, measurement and
+scroll handles. Import specialized controls from their families. Each family
+returns ordinary `ui.Element` values, so a custom control can be a Luau function.
+
+```luau
+local ui = require("@app/ui")
+local controls = require("@app/ui/controls")
+
+local function createGain(_view: ui.ViewHandle): ui.View
+    local gain = 0.5
+    local function change(event: ui.ValueEvent): ()
+        gain = event.value
+        ui.notify()
+    end
+    return {
+        build = function()
+            return ui.row {
+                ui.label("Gain"),
+                controls.knob { id = "gain", value = gain, onValueChange = change },
+            }
+        end,
+    }
+end
+```
+
+### Migrating from the flat UI module
+
+| Import | Constructors moved from `ui` |
+| --- | --- |
+| `@app/ui/controls` | `dial`, `labeledDial`, `sliderTrack`, `knob`, `labeledKnob`, `slider` |
+| `@app/ui/navigation` | `navigationItem`, `navigationSection`, `navigationMessage`, `navigationStatus` and `navigationFooter` become `item`, `section`, `message`, `status` and `footer`. Also `chevronBranch`, `controlGroup`, `controlTabs` and `choiceTabs` |
+| `@app/ui/scroll` | `scrollbar` becomes `bar`. Create the handle with `ui.scrollHandle()` |
+| `@app/ui/plots` | `sparkbars`, `sparkline`, `scope`, `spectrum`, `waveform`, `seekTrack`, `mediaPlayhead` |
+| `@app/ui/timeline` | Ruler, tracks, clips, keys, ranges and playback. `timelineRuler` becomes `ruler`, `timelinePlayhead` becomes `playhead` and the bare `playhead` becomes `playheadLine` |
+
+Import specialized types from the same module as the constructor, for example
+`controls.KnobProps` and `timeline.Clip`. Shared types such as `ui.ValueEvent`,
+`ui.Interval` and `ui.DragEvent` stay in `ui`.
+
+Keep application values in the view. An element handle is valid for one build.
+Use `event.currentTarget` as a weak table key for state that should survive
+while the same ID remains mounted. Use `event.gesture` for one drag.
+
 ## Schedule work
 
 `time.now()` returns fractional seconds from a monotonic clock starting at
@@ -134,6 +179,15 @@ can appear once in a tree, up to 256 levels deep including the root.
 Filesystem, network, and process access
 remain disabled by default.
 
+### Embedding the UI library
+
+Register `lightforest_luau_ui::library()` under the host's chosen namespace.
+Wrap the runtime instance once with `lightforest_luau_ui::Instance::new`.
+This replaces the separate `Views` collection. Call `attach(view, connection)`,
+`dispatch(event)` and `notify(id)` on that instance in worker order. It also
+forwards `exports`, `call`, `run_until` and `interrupt_handle`. The app host
+adds registration and timers independently.
+
 Run `cargo test --workspace` for the Rust and embedded Luau tests.
 
 ## Benchmark Luau tree construction
@@ -143,11 +197,12 @@ Criterion measures a text column, a grid of buttons with individual closures,
 and a grid of columns containing text and a button. Each tree has 100, 1,000,
 or 10,000 elements including containers.
 
-The measured operation attaches an existing Luau view through `Views::attach`
-and drops the VM-side view collection. It includes building and validating the
-tree, publishing it to an in-process channel, and retaining and releasing the
-callbacks. VM startup, GPUI entity setup, and receiver cleanup are outside the
-timer. The benchmark runs on one thread with drawing disabled.
+The benchmark reuses one VM per workload and size. Each iteration dispatches
+the previous view's close event, if present, and calls `Instance::attach` with
+an existing Luau view. This includes building and validating the tree, publishing
+it to an in-process channel, and retaining and releasing callbacks. VM startup
+and shutdown, GPUI entity setup and receiver cleanup are outside the timer.
+The benchmark runs on one thread with drawing disabled.
 
 To compare implementation changes, keep the workloads fixed and run these
 commands before and after editing the implementation.

@@ -1,10 +1,12 @@
+//! Render published trees in GPUI and forward input to the worker.
+
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Edges, Entity, EntityId,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, ScrollHandle,
-    Stateful, StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder,
-    px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Edges, ElementId, Entity,
+    EntityId, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent,
+    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Task, Window, auto, div,
+    prelude::FluentBuilder, px, rgb,
 };
 use lightforest_ui::components::{
     axis_label, branch_header, caption, choice_segment, choice_tab, clip_face, control_strip,
@@ -22,45 +24,48 @@ use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
 use crate::tree::{
-    ElementTree, Flex, Interactions, Layout, Measure, MountId, Node, Propagation, ScrollRequest,
+    ElementTree, Flex, Interactions, Layout, Measure, MountId, Node, NodeIndex, Propagation,
+    ScrollRequest, Visual,
 };
-use crate::{Action, Event, Measurement, ViewConnection};
+use crate::{Action, Event, Input, Measurement, ViewConnection};
 
-impl Layout {
-    fn apply<E: Styled + FluentBuilder>(
-        self,
-        element: E,
-        insets: Option<&Edges<Option<Pixels>>>,
-    ) -> E {
-        let mut element = element
-            .when_some(self.width, |el, width| el.w(width))
-            .when_some(self.height, |el, height| el.h(height));
-        if let Some(overflow) = self.overflow_x {
-            element.style().overflow.x = Some(overflow);
+fn element_id(mount: MountId) -> ElementId {
+    ("mount", mount.0).into()
+}
+
+fn apply_layout<E: Styled + FluentBuilder>(
+    element: E,
+    layout: Layout,
+    insets: Option<&Edges<Option<Pixels>>>,
+) -> E {
+    let mut element = element
+        .when_some(layout.width, |el, width| el.w(width))
+        .when_some(layout.height, |el, height| el.h(height));
+    if let Some(overflow) = layout.overflow_x {
+        element.style().overflow.x = Some(overflow);
+    }
+    if let Some(overflow) = layout.overflow_y {
+        element.style().overflow.y = Some(overflow);
+    }
+    if let Some(edges) = insets {
+        element = element
+            .absolute()
+            .when_some(edges.top, |el, offset| el.top(offset))
+            .when_some(edges.right, |el, offset| el.right(offset))
+            .when_some(edges.bottom, |el, offset| el.bottom(offset))
+            .when_some(edges.left, |el, offset| el.left(offset));
+        if edges.left.is_some() && edges.right.is_some() {
+            element = element.w(auto());
         }
-        if let Some(overflow) = self.overflow_y {
-            element.style().overflow.y = Some(overflow);
+        if edges.top.is_some() && edges.bottom.is_some() {
+            element = element.h(auto());
         }
-        if let Some(edges) = insets {
-            element = element
-                .absolute()
-                .when_some(edges.top, |el, offset| el.top(offset))
-                .when_some(edges.right, |el, offset| el.right(offset))
-                .when_some(edges.bottom, |el, offset| el.bottom(offset))
-                .when_some(edges.left, |el, offset| el.left(offset));
-            if edges.left.is_some() && edges.right.is_some() {
-                element = element.w(auto());
-            }
-            if edges.top.is_some() && edges.bottom.is_some() {
-                element = element.h(auto());
-            }
-        }
-        match self.flex {
-            Some(Flex::Weight(weight)) => element.flex_1().flex_grow(weight),
-            Some(Flex::Auto) => element.flex_auto(),
-            Some(Flex::None) => element.flex_none(),
-            None => element,
-        }
+    }
+    match layout.flex {
+        Some(Flex::Weight(weight)) => element.flex_1().flex_grow(weight),
+        Some(Flex::Auto) => element.flex_auto(),
+        Some(Flex::None) => element.flex_none(),
+        None => element,
     }
 }
 
@@ -115,7 +120,7 @@ impl View {
                             && !tree
                                 .interactions
                                 .values()
-                                .any(|i| i.drag.is_some() && i.target.element_id() == *id)
+                                .any(|i| i.drag.is_some() && element_id(i.target.mount) == *id)
                         {
                             view.drags.abandon(cx);
                         }
@@ -205,7 +210,7 @@ impl View {
     fn render_node(
         &self,
         tree: &ElementTree,
-        index: usize,
+        index: NodeIndex,
         insets: Option<&Edges<Option<Pixels>>>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -213,7 +218,7 @@ impl View {
         let interactions = tree.interactions.get(&index);
         let layout = tree.layouts.get(&index).copied().unwrap_or_default();
         let draggable = interactions.is_some_and(|i| i.drag.is_some());
-        let element = match &tree.nodes[index] {
+        let element = match &tree.nodes[index.0] {
             Node::Row(children) => row().children(children.iter().map(render_child)),
             Node::Column(children) => column().children(children.iter().map(render_child)),
             Node::Grid { columns, children } => grid(*columns)
@@ -225,58 +230,12 @@ impl View {
                     .map(|layer| self.render_node(tree, layer.child, layer.insets.as_ref(), cx));
                 stack().children(children).into_div()
             }
-            Node::Text(text) => div().child(text.clone()),
-            Node::Title(text) => title(&self.theme, text.clone()),
-            Node::Label(text) => label(&self.theme, text.clone()),
-            Node::AxisLabel(text) => axis_label(&self.theme, text.clone()),
-            Node::Caption(text) => caption(&self.theme, text.clone()),
-            Node::NavigationHeading(text) => navigation_heading(&self.theme, text.clone()),
-            Node::NavigationItem(text, selected) => {
-                navigation_item(&self.theme, text.clone(), *selected)
-            }
-            Node::BranchHeader(text, expanded) => {
-                branch_header(&self.theme, text.clone(), *expanded)
-            }
-            Node::GroupHeader(text, expanded) => group_header(&self.theme, text.clone(), *expanded),
-            Node::FooterGrip => footer_grip(),
             Node::FooterPanel(children) => {
                 footer_panel().children(children.iter().map(render_child))
             }
-            Node::ControlStrip => control_strip(&self.theme),
-            Node::ControlTab(text, active) => control_tab(&self.theme, text.clone(), *active),
-            Node::ChoiceTab(text, active) => choice_tab(&self.theme, text.clone(), *active),
-            Node::ScrollThumb { axis, dragging } => scroll_thumb(&self.theme, *axis, *dragging),
-            Node::NavigationMessage(text) => navigation_message(&self.theme, text.clone()),
-            Node::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
-            Node::Sigil(size) => sigil(&self.theme, px(*size)),
-            Node::Icon { glyph, size } => {
-                let icon = icon(*glyph)
-                    .size(size.map(px).unwrap_or(self.theme.control_height * 0.5))
-                    .text_color(self.theme.foreground);
-                return layout.apply(icon, insets).into_any_element();
-            }
-            Node::ElapsedTime(seconds) => elapsed_time(&self.theme, *seconds),
-            Node::MediaPlaceholder { status, text } => {
-                media_placeholder(&self.theme, *status, text.clone())
-            }
-            Node::Rule => rule(&self.theme),
-            Node::Progress(value) => progress(&self.theme, *value),
-            Node::Sparkbars(samples) => sparkbars(&self.theme, samples.clone()),
-            Node::Sparkline(samples) => sparkline(&self.theme, samples.clone()),
-            Node::Scope(samples) => scope(&self.theme, samples.clone()),
-            Node::Spectrum(channels) => spectrum(&self.theme, channels.clone()),
-            Node::Waveform { peaks, playhead } => waveform(peaks.clone(), *playhead),
-            Node::SeekTrack(value) => seek_track(&self.theme, *value),
-            Node::TimeScale(labels) => time_scale(&self.theme, labels.iter().cloned()),
             Node::TrackGrid { divisions, content } => {
                 track_grid(&self.theme, *divisions).children(content.as_ref().map(render_child))
             }
-            Node::Playhead { value, cap } => playhead(&self.theme, *value, *cap),
-            Node::TrackHeading {
-                text,
-                color,
-                selected,
-            } => track_heading(&self.theme, text.clone(), *color, *selected),
             Node::ClipFace {
                 text,
                 color,
@@ -291,59 +250,117 @@ impl View {
                 *fades,
                 preview.as_ref().map(render_child),
             ),
-            Node::PeakEnvelope { peaks, color } => peak_envelope(peaks.clone(), *color),
-            Node::KeyCurve { points, color } => key_curve(&self.theme, points.clone(), *color),
-            Node::RangeTrack { start, finish } => range_track(&self.theme, *start, *finish),
-            Node::TimeReadout(text) => time_readout(&self.theme, text.clone()),
-            Node::InOutReadout(start, end) => {
-                in_out_readout(&self.theme, start.clone(), end.clone())
-            }
-            Node::ChoiceSegment(text, active) => choice_segment(&self.theme, text.clone(), *active),
-            Node::TransportButton { glyph, primary } => {
-                transport_button(&self.theme, *glyph, *primary)
-            }
-            Node::LevelMeter {
-                value,
-                peak,
-                readout,
-            } => level_meter(&self.theme, *value, *peak, readout.clone()).w_full(),
-            Node::Dial { value, diameter } => {
-                let diameter = diameter.map(px).unwrap_or(self.theme.control_height);
-                dial(&self.theme, *value, diameter)
-                    .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown))
-            }
-            Node::LabeledDial {
-                label,
-                value,
-                readout,
-            } => labeled_dial(&self.theme, label.clone(), *value, readout.clone())
-                .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown)),
-            Node::SliderTrack { value, readout } => slider_track(&self.theme, *value)
-                .children(readout.clone())
-                .when(draggable, |el| el.cursor(CursorStyle::ResizeLeftRight)),
-            Node::Button { text } => div()
-                .cursor_pointer()
-                .px_4()
-                .py_2()
-                .rounded_md()
-                .bg(rgb(0x365c50))
-                .text_color(rgb(0xffffff))
-                .hover(|style| style.bg(rgb(0x447666)))
-                .child(text.clone()),
+            Node::Leaf(visual) => match visual {
+                Visual::Text(text) => div().child(text.clone()),
+                Visual::Title(text) => title(&self.theme, text.clone()),
+                Visual::Label(text) => label(&self.theme, text.clone()),
+                Visual::AxisLabel(text) => axis_label(&self.theme, text.clone()),
+                Visual::Caption(text) => caption(&self.theme, text.clone()),
+                Visual::NavigationHeading(text) => navigation_heading(&self.theme, text.clone()),
+                Visual::NavigationItem(text, selected) => {
+                    navigation_item(&self.theme, text.clone(), *selected)
+                }
+                Visual::BranchHeader(text, expanded) => {
+                    branch_header(&self.theme, text.clone(), *expanded)
+                }
+                Visual::GroupHeader(text, expanded) => {
+                    group_header(&self.theme, text.clone(), *expanded)
+                }
+                Visual::FooterGrip => footer_grip(),
+                Visual::ControlStrip => control_strip(&self.theme),
+                Visual::ControlTab(text, active) => control_tab(&self.theme, text.clone(), *active),
+                Visual::ChoiceTab(text, active) => choice_tab(&self.theme, text.clone(), *active),
+                Visual::ScrollThumb { axis, dragging } => {
+                    scroll_thumb(&self.theme, *axis, *dragging)
+                }
+                Visual::NavigationMessage(text) => navigation_message(&self.theme, text.clone()),
+                Visual::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
+                Visual::Sigil(size) => sigil(&self.theme, px(*size)),
+                Visual::Icon { glyph, size } => {
+                    let icon = icon(*glyph)
+                        .size(size.map(px).unwrap_or(self.theme.control_height * 0.5))
+                        .text_color(self.theme.foreground);
+                    return apply_layout(icon, layout, insets).into_any_element();
+                }
+                Visual::ElapsedTime(seconds) => elapsed_time(&self.theme, *seconds),
+                Visual::MediaPlaceholder { status, text } => {
+                    media_placeholder(&self.theme, *status, text.clone())
+                }
+                Visual::Rule => rule(&self.theme),
+                Visual::Progress(value) => progress(&self.theme, *value),
+                Visual::Sparkbars(samples) => sparkbars(&self.theme, samples.clone()),
+                Visual::Sparkline(samples) => sparkline(&self.theme, samples.clone()),
+                Visual::Scope(samples) => scope(&self.theme, samples.clone()),
+                Visual::Spectrum(channels) => spectrum(&self.theme, channels.clone()),
+                Visual::Waveform { peaks, playhead } => waveform(peaks.clone(), *playhead),
+                Visual::SeekTrack(value) => seek_track(&self.theme, *value),
+                Visual::TimeScale(labels) => time_scale(&self.theme, labels.iter().cloned()),
+                Visual::Playhead { value, cap } => playhead(&self.theme, *value, *cap),
+                Visual::TrackHeading {
+                    text,
+                    color,
+                    selected,
+                } => track_heading(&self.theme, text.clone(), *color, *selected),
+                Visual::PeakEnvelope { peaks, color } => peak_envelope(peaks.clone(), *color),
+                Visual::KeyCurve { points, color } => {
+                    key_curve(&self.theme, points.clone(), *color)
+                }
+                Visual::RangeTrack { start, finish } => range_track(&self.theme, *start, *finish),
+                Visual::TimeReadout(text) => time_readout(&self.theme, text.clone()),
+                Visual::InOutReadout(start, end) => {
+                    in_out_readout(&self.theme, start.clone(), end.clone())
+                }
+                Visual::ChoiceSegment(text, active) => {
+                    choice_segment(&self.theme, text.clone(), *active)
+                }
+                Visual::TransportButton { glyph, primary } => {
+                    transport_button(&self.theme, *glyph, *primary)
+                }
+                Visual::LevelMeter {
+                    value,
+                    peak,
+                    readout,
+                } => level_meter(&self.theme, *value, *peak, readout.clone()).w_full(),
+                Visual::Dial { value, diameter } => {
+                    let diameter = diameter.map(px).unwrap_or(self.theme.control_height);
+                    dial(&self.theme, *value, diameter)
+                        .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown))
+                }
+                Visual::LabeledDial {
+                    label,
+                    value,
+                    readout,
+                } => labeled_dial(&self.theme, label.clone(), *value, readout.clone())
+                    .when(draggable, |el| el.cursor(CursorStyle::ResizeUpDown)),
+                Visual::SliderTrack { value, readout } => slider_track(&self.theme, *value)
+                    .children(readout.clone())
+                    .when(draggable, |el| el.cursor(CursorStyle::ResizeLeftRight)),
+                Visual::Button { text } => div()
+                    .cursor_pointer()
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(0x365c50))
+                    .text_color(rgb(0xffffff))
+                    .hover(|style| style.bg(rgb(0x447666)))
+                    .child(text.clone()),
+            },
         };
-        let element = layout.apply(element, insets);
+        let element = apply_layout(element, layout, insets);
         let Some(props) = interactions else {
             return element.into_any_element();
         };
-        let element = element.id(props.target.element_id()).when(
+        let element = element.id(element_id(props.target.mount)).when(
             matches!(
-                tree.nodes[index],
-                Node::NavigationItem(..)
-                    | Node::GroupHeader(..)
-                    | Node::BranchHeader(..)
-                    | Node::ChoiceTab(..)
-                    | Node::ChoiceSegment(..)
-                    | Node::TransportButton { .. }
+                tree.nodes[index.0],
+                Node::Leaf(
+                    Visual::NavigationItem(..)
+                        | Visual::GroupHeader(..)
+                        | Visual::BranchHeader(..)
+                        | Visual::ChoiceTab(..)
+                        | Visual::ChoiceSegment(..)
+                        | Visual::TransportButton { .. }
+                )
             ),
             |el| el.active(|style| style.bg(self.theme.control.blend(self.theme.pressed))),
         );
@@ -365,7 +382,7 @@ impl View {
                 &self.drags,
                 start,
                 cx.listener(move |view, event, _, _| {
-                    view.dispatch(Action::Drag(target.clone(), *event));
+                    view.dispatch(Action::Input(target.clone(), Input::Drag(*event)));
                 }),
             );
         }
@@ -378,7 +395,7 @@ impl View {
                 if propagation == Propagation::Stop {
                     cx.stop_propagation();
                 }
-                view.dispatch(Action::Click(target.clone()));
+                view.dispatch(Action::Input(target.clone(), Input::Click));
             }));
         }
         if let Some(propagation) = props.wheel {
@@ -387,7 +404,7 @@ impl View {
                 if propagation == Propagation::Stop {
                     cx.stop_propagation();
                 }
-                view.dispatch(Action::Wheel(target.clone(), event.clone()));
+                view.dispatch(Action::Input(target.clone(), Input::Wheel(event.clone())));
             }));
         }
         let Some(listener) = props.measure else {
@@ -404,7 +421,7 @@ impl View {
                 (listener.since, value)
             },
             cx.listener(move |view, &(since, value), _, _| {
-                view.dispatch(Action::Measured(target.clone(), since, value));
+                view.dispatch(Action::Input(target.clone(), Input::Measured(since, value)));
             }),
         )
         .into_any_element()

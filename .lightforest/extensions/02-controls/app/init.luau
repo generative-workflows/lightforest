@@ -1,5 +1,6 @@
 local app = require("@app/runtime")
 local ui = require("@app/ui")
+local controls = require("@app/ui/controls")
 
 local function createControls(_view: ui.ViewHandle): ui.View
     local gain = -12
@@ -11,7 +12,7 @@ local function createControls(_view: ui.ViewHandle): ui.View
 
     local function build(): ui.Element
         return ui.column {
-            ui.knob {
+            controls.knob {
                 id = "gain-knob",
                 value = gain,
                 min = -60,
@@ -19,7 +20,7 @@ local function createControls(_view: ui.ViewHandle): ui.View
                 diameter = 48,
                 onValueChange = setGain,
             },
-            ui.slider {
+            controls.slider {
                 id = "gain-slider",
                 value = gain,
                 min = -60,

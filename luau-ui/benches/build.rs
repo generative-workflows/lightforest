@@ -4,9 +4,10 @@ use anyhow::Result;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use futures_lite::future::block_on;
 use gpui::TestAppContext;
-use lightforest_luau_ui::{View, Views, library};
+use lightforest_luau_ui::{Event, Instance, View, library};
 use lightforest_runtime::mlua::Table;
 use lightforest_runtime::{InstanceConfig, Runtime};
+use tokio::sync::mpsc;
 
 fn main() -> Result<()> {
     let mut criterion = Criterion::default().configure_from_args();
@@ -19,25 +20,36 @@ fn main() -> Result<()> {
     let mut group = criterion.benchmark_group("build");
     for workload in ["textColumn", "buttonGrid", "mixedGrid"] {
         for size in [100_u64, 1_000, 10_000] {
-            let mut instance = module.instantiate(InstanceConfig::new())?;
+            let mut instance = Instance::new(module.instantiate(InstanceConfig::new())?);
             let factory = instance.exports().get(workload)?;
             let view: Table = block_on(instance.call(factory, size))?;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut previous = None;
             group.throughput(Throughput::Elements(size));
             group.bench_function(BenchmarkId::new(workload, size), |b| {
                 b.iter_batched(
                     || {
-                        // Drain the previous entity's tasks outside the measurement.
+                        // GPUI releases the previous entity outside the timed routine.
                         app.run_until_parked();
-                        let (entity, connection) =
-                            app.update(|cx| View::new(Default::default(), cx, |_| {}));
-                        (entity, connection, view.clone(), Views::new())
+                        let sender = tx.clone();
+                        let (entity, connection) = app.update(|cx| {
+                            View::new(Default::default(), cx, move |event| {
+                                let _ = sender.send(event);
+                            })
+                        });
+                        let closed = rx.try_recv().ok();
+                        assert_eq!(closed.as_ref().and_then(Event::closed_view), previous);
+                        previous = Some(connection.id());
+                        (entity, connection, view.clone(), closed)
                     },
-                    |(entity, connection, view, mut views)| {
-                        let result = block_on(views.attach(&mut instance, view, connection));
-                        assert!(result.is_ok(), "build failed: {result:?}");
-                        // Release VM-local callbacks now. Criterion drops the GPUI
-                        // entity and its queued tree outside the timed routine.
-                        drop(views);
+                    |(entity, connection, view, closed)| {
+                        // Retire the previous view without shutting down the VM.
+                        if let Some(event) = closed {
+                            let result = block_on(instance.dispatch(event));
+                            assert!(result.is_ok(), "closing view failed: {result:?}");
+                        }
+                        let result = block_on(instance.attach(view, connection));
+                        assert!(result.is_ok(), "building view failed: {result:?}");
                         entity
                     },
                     BatchSize::PerIteration,

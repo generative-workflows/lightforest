@@ -2,6 +2,8 @@ local app = require("@app/runtime")
 local icons = require("@app/icons")
 local time = require("@app/time")
 local ui = require("@app/ui")
+local controls = require("@app/ui/controls")
+local timeline = require("@app/ui/timeline")
 
 local frames, fps, headerWidth = 480, 24, 120
 
@@ -14,16 +16,16 @@ table.freeze(peaks)
 
 local function createTimeline(view: ui.ViewHandle): ui.View
     local visible: ui.Interval = { start = 0, span = 1 }
-    local range: ui.PlaybackRange = { start = 24, finish = 456 }
+    local range: timeline.PlaybackRange = { start = 24, finish = 456 }
     local frame, selected, active = 144, "opening", "Picture"
     local seconds, loop = true, false
     local cancel: time.Cancel? = nil
     local muted: { [string]: boolean } = {}
-    local keys: {ui.Key} = {
+    local keys: {timeline.Key} = {
         { frame = 32, value = 0.25 }, { frame = 150, value = 0.85 },
         { frame = 280, value = 0.35 }, { frame = 430, value = 0.65 },
     }
-    local clips: { [string]: ui.Clip } = {
+    local clips: { [string]: timeline.Clip } = {
         opening = { start = 24, length = 180, fadeIn = 18, sourceLength = 400, offset = 25 },
         ending = { start = 224, length = 220, fadeOut = 36, sourceLength = 320, offset = 20 },
         title = { start = 70, length = 110 },
@@ -69,13 +71,13 @@ local function createTimeline(view: ui.ViewHandle): ui.View
         ui.notify()
     end
 
-    local function edit(e: ui.ClipEvent): ()
+    local function edit(e: timeline.ClipEvent): ()
         selected = e.id
         clips[e.id] = e.clip
         ui.notify()
     end
 
-    local function action(name: ui.PlaybackAction): ()
+    local function action(name: timeline.PlaybackAction): ()
         if name == "toggle" then
             if cancel then pause() else play() end
             ui.notify()
@@ -93,21 +95,21 @@ local function createTimeline(view: ui.ViewHandle): ui.View
         ui.notify()
     end
 
-    local function item(id: string, text: string, color: number, wave: boolean?): ui.ClipItem
+    local function item(id: string, text: string, color: number, wave: boolean?): timeline.ClipItem
         return {
             id = id, text = text, color = color, clip = clips[id],
             selected = selected == id, peaks = if wave then peaks else nil,
         }
     end
 
-    local function track(name: string, color: number, items: {ui.ClipItem}, extra: ui.Element?): ui.Element
+    local function track(name: string, color: number, items: {timeline.ClipItem}, extra: ui.Element?): ui.Element
         return ui.row({
-            ui.trackHeader {
+            timeline.trackHeader {
                 id = name, text = name, color = color, width = headerWidth, selected = active == name,
                 onSelect = function(id) active = id; ui.notify() end,
                 muted = muted[name], onMuteChange = function(v) muted[name] = v; ui.notify() end,
             },
-            ui.trackLane {
+            timeline.trackLane {
                 id = name .. "/lane", flex = 1, height = "full", frames = frames, value = frame / frames,
                 interval = visible, onIntervalChange = navigate, snap = 3, onClipChange = edit,
                 clips = items, children = if extra then { extra } else nil,
@@ -120,7 +122,7 @@ local function createTimeline(view: ui.ViewHandle): ui.View
         local label = if left then "Fade in" else "Fade out"
         local n = if left then c.fadeIn or 0 else c.fadeOut or 0
         local limit = c.length - (if left then c.fadeOut or 0 else c.fadeIn or 0)
-        return ui.slider {
+        return controls.slider {
             id = id .. "/" .. label, value = n, max = math.max(limit, 1), flex = 1,
             readout = label .. "  " .. tostring(n),
             onValueChange = function(e)
@@ -135,7 +137,7 @@ local function createTimeline(view: ui.ViewHandle): ui.View
 
     local function build(): ui.Element
         local rate = if seconds then fps else nil
-        local automation = ui.keyLane {
+        local automation = timeline.keyLane {
             id = "opacity", interval = visible, frames = frames, keys = keys, color = 0xe3fba0,
             onKeyChange = function(e) keys[e.index] = e.key; ui.notify() end,
         }
@@ -148,13 +150,13 @@ local function createTimeline(view: ui.ViewHandle): ui.View
         }
         return ui.column({
             ui.row({
-                ui.playbackControls { id = "transport", playing = cancel ~= nil, onAction = action },
-                ui.timecode { id = "clock", frames = frames, frameRate = rate, value = frame / frames, onValueChange = seek },
-                ui.playbackMode { id = "mode", loop = loop, onChange = function(v) loop = v; ui.notify() end },
-                ui.rulerUnits { id = "units", seconds = seconds, onChange = function(v) seconds = v; ui.notify() end },
-                ui.inOutReadout { range = range, frameRate = rate },
+                timeline.playbackControls { id = "transport", playing = cancel ~= nil, onAction = action },
+                timeline.timecode { id = "clock", frames = frames, frameRate = rate, value = frame / frames, onValueChange = seek },
+                timeline.playbackMode { id = "mode", loop = loop, onChange = function(v) loop = v; ui.notify() end },
+                timeline.rulerUnits { id = "units", seconds = seconds, onChange = function(v) seconds = v; ui.notify() end },
+                timeline.inOutReadout { range = range, frameRate = rate },
             }, { id = "toolbar", overflowX = "scroll", height = 36, flex = "none" }),
-            ui.playbackRange {
+            timeline.playbackRange {
                 id = "range", frames = frames, range = range,
                 onRangeChange = function(e) pause(); range = e.range; ui.notify() end,
             },
@@ -163,7 +165,7 @@ local function createTimeline(view: ui.ViewHandle): ui.View
                     id = "fit", text = "Fit", width = headerWidth, flex = "none",
                     onClick = function() visible = { start = 0, span = 1 }; ui.notify() end,
                 },
-                ui.timelineRuler {
+                timeline.ruler {
                     id = "ruler", interval = visible, frames = frames, frameRate = rate, flex = 1,
                     value = frame / frames, onValueChange = seek, onIntervalChange = navigate,
                 },

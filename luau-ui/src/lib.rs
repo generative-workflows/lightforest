@@ -1,7 +1,7 @@
 //! Build views in a thread-local Luau instance and mount them in GPUI.
 
+mod bindings;
 mod icons;
-mod mounts;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -9,41 +9,18 @@ mod view;
 mod vm;
 
 use gpui::{Bounds, EntityId, Pixels, ScrollEvent, Size};
-use lightforest_runtime::Library;
+use lightforest_runtime::mlua::{self, Error, Value};
 use lightforest_ui::gestures::drag::DragEvent;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tree::{BuildId, ElementTree, Target};
 
+pub use bindings::library;
 pub use icons::IconValue;
 pub use view::View;
-pub use vm::Views;
+pub use vm::Instance;
 
-/// Register under a host-chosen namespace. Scripts import @namespace/ui and @namespace/icons.
-pub fn library() -> Library {
-    Library::new()
-        .source("icons", include_str!("../luau/icons.luau"))
-        .source("ui", include_str!("../luau/ui/init.luau"))
-        .source(
-            "ui/internal/types",
-            include_str!("../luau/ui/internal/types.luau"),
-        )
-        .source(
-            "ui/internal/value",
-            include_str!("../luau/ui/internal/value.luau"),
-        )
-        .source("ui/clip", include_str!("../luau/ui/clip.luau"))
-        .source("ui/knob", include_str!("../luau/ui/knob.luau"))
-        .source("ui/scrollbar", include_str!("../luau/ui/scrollbar.luau"))
-        .source("ui/signal", include_str!("../luau/ui/signal.luau"))
-        .source("ui/slider", include_str!("../luau/ui/slider.luau"))
-        .source("ui/timeline", include_str!("../luau/ui/timeline.luau"))
-        .native("icons", icons::bindings)
-        .native("ui", vm::bindings)
-        .initialize(vm::initialize)
-}
-
-/// Send the endpoint returned by View::new to Views::attach on the VM thread.
+/// Send the endpoint returned by View::new to Instance::attach on the VM thread.
 pub struct ViewConnection {
     id: EntityId,
     trees: UnboundedSender<ElementTree>,
@@ -55,7 +32,7 @@ impl ViewConnection {
     }
 }
 
-/// Forward to Views::dispatch on the originating VM in emission order.
+/// Forward to Instance::dispatch on the originating VM in emission order.
 #[derive(Clone)]
 pub struct Event(EntityId, Action);
 
@@ -75,9 +52,29 @@ enum Measurement {
 #[derive(Clone)]
 enum Action {
     Rendered,
-    Click(Target),
-    Drag(Target, DragEvent),
-    Wheel(Target, ScrollEvent),
-    Measured(Target, BuildId, Measurement),
     Close,
+    Input(Target, Input),
+}
+
+#[derive(Clone)]
+enum Input {
+    Click,
+    Drag(DragEvent),
+    Wheel(ScrollEvent),
+    Measured(BuildId, Measurement),
+}
+
+fn number(value: Value) -> Option<f64> {
+    match value {
+        Value::Integer(n) => Some(n as f64),
+        Value::Number(n) => Some(n),
+        _ => None,
+    }
+}
+
+fn finite(value: Value, key: &str) -> mlua::Result<f32> {
+    number(value)
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| Error::runtime(format!("expected a finite number for {key}")))
 }

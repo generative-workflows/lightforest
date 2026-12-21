@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use lightforest_luau_ui::{Event, ViewConnection, Views};
+use lightforest_luau_ui::{Event, Instance, ViewConnection};
 use lightforest_runtime::mlua::{Function, InterruptHandle, Lua};
-use lightforest_runtime::{Instance, InstanceConfig, Runtime};
+use lightforest_runtime::{InstanceConfig, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::registry::{Notifications, Registrations, ViewHandle};
@@ -20,7 +20,6 @@ struct Worker {
     instance: Instance,
     lua: Lua,
     factories: HashMap<String, Function>,
-    views: Views,
     changes: mpsc::Receiver<()>,
     frames: watch::Receiver<Instant>,
 }
@@ -31,7 +30,7 @@ impl Worker {
         path: &Path,
     ) -> Result<(Self, Vec<ViewInfo>, time::Frames)> {
         let module = runtime.load_module(path)?;
-        let mut instance = module.instantiate(InstanceConfig::new())?;
+        let mut instance = Instance::new(module.instantiate(InstanceConfig::new())?);
         let exports = instance.exports();
         let lua = exports
             .weak_lua()
@@ -56,7 +55,6 @@ impl Worker {
                 instance,
                 lua,
                 factories: registrations.factories,
-                views: Views::new(),
                 changes,
                 frames,
             },
@@ -76,8 +74,8 @@ impl Worker {
             .call(create.clone(), ViewHandle(mount))
             .await
             .with_context(|| format!("creating view {id}"))?;
-        self.views
-            .attach(&mut self.instance, view, connection)
+        self.instance
+            .attach(view, connection)
             .await
             .context("building initial view")?;
         Notifications::attach(&self.lua, id, mount);
@@ -127,7 +125,7 @@ pub async fn run(
                 if let Some(id) = event.closed_view() {
                     Notifications::close(&worker.lua, id);
                 }
-                if let Err(error) = worker.views.dispatch(&mut worker.instance, event).await {
+                if let Err(error) = worker.instance.dispatch(event).await {
                     eprintln!("App view error in {}. {error:#}", path.display());
                 }
             }
@@ -142,7 +140,7 @@ pub async fn run(
             }
             Wake::Changed => {
                 for id in Notifications::take(&worker.lua) {
-                    if let Err(error) = worker.views.notify(&mut worker.instance, id).await {
+                    if let Err(error) = worker.instance.notify(id).await {
                         eprintln!("App view error in {}. {error:#}", path.display());
                     }
                 }

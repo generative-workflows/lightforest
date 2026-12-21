@@ -1,5 +1,8 @@
 local app = require("@app/runtime")
 local ui = require("@app/ui")
+local controls = require("@app/ui/controls")
+local navigation = require("@app/ui/navigation")
+local plots = require("@app/ui/plots")
 
 local profiles = {
     { id = "pure", text = "Sine" },
@@ -62,17 +65,17 @@ local function createSignals(_view: ui.ViewHandle): ui.View
 
     local function plot(): ui.Element
         if display == "spectrum" then
-            return ui.spectrum {
+            return plots.spectrum {
                 id = "spectrum", flex = 1, channels = { { values = bins, color = 0x2dd4bf } },
                 interval = frequency, onIntervalChange = navigate,
                 formatFrequency = function(x) return string.format("%.1f Hz", x * #bins) end,
             }
         elseif display == "scope" then
-            return ui.scope {
+            return plots.scope {
                 id = "scope", flex = 1, samples = samples, interval = time, onIntervalChange = navigate,
             }
         end
-        return ui.waveform {
+        return plots.waveform {
             id = "wave", flex = 1, peaks = peaks, value = position, onValueChange = seek,
             interval = time, onIntervalChange = navigate,
         }
@@ -80,11 +83,11 @@ local function createSignals(_view: ui.ViewHandle): ui.View
 
     local function settings(): {ui.Element}
         return {
-            ui.controlTabs {
+            navigation.controlTabs {
                 id = "profile", items = profiles, selected = profile,
                 onSelect = function(key) profile = key; updateNote() end,
             },
-            ui.slider {
+            controls.slider {
                 id = "gain", value = gain, readout = string.format("Gain %.0f%%", gain * 100),
                 onValueChange = function(e) gain = e.value; updateNote() end,
             },
@@ -94,7 +97,7 @@ local function createSignals(_view: ui.ViewHandle): ui.View
     local function notes(): {ui.Element}
         local rows = {}
         for i = 1, 48 do
-            table.insert(rows, ui.navigationItem {
+            table.insert(rows, navigation.item {
                 id = `note-{i}`, text = `{i} Hz`, selected = cycles == i,
                 onClick = function() cycles = i; updateNote() end,
             })
@@ -104,24 +107,24 @@ local function createSignals(_view: ui.ViewHandle): ui.View
 
     local function build(): ui.Element
         local preview = ui.column({
-            ui.choiceTabs {
+            navigation.choiceTabs {
                 id = "display", items = displays, selected = display,
                 onSelect = function(key) display = key; ui.notify() end,
             },
             plot(),
-            ui.mediaPlayhead { id = "seek", value = position, onValueChange = seek },
+            plots.mediaPlayhead { id = "seek", value = position, onValueChange = seek },
         }, { height = "full" })
-        return ui.navigationFooter {
+        return navigation.footer {
             id = "library", scrollHandle = scroll, footer = preview, footerHeight = height,
             onHeightChange = function(e) height = e.value; ui.notify() end,
             children = {
-                ui.controlGroup {
+                navigation.controlGroup {
                     id = "controls", title = "Signal", expanded = controlsOpen, children = settings,
                     onToggle = function(open) controlsOpen = open; ui.notify() end,
                 },
-                ui.navigationSection {
+                navigation.section {
                     title = "One-second notes",
-                    children = { ui.chevronBranch {
+                    children = { navigation.chevronBranch {
                         id = "notes", title = "Frequency", expanded = notesOpen, children = notes,
                         onToggle = function(open) notesOpen = open; ui.notify() end,
                     } },

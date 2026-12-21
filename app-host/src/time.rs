@@ -3,7 +3,7 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use gpui::{AsyncWindowContext, Task};
-use lightforest_runtime::Instance;
+use lightforest_luau_ui::Instance;
 use lightforest_runtime::mlua::{self, Error, Function, Lua, Table};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep_until;

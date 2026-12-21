@@ -1,4 +1,12 @@
-local types = require("./types")
+local ui = require("@lib/ui")
+
+export type ValueProps = ui.Layout & {
+    id: string,
+    value: number,
+    min: number?,
+    max: number?,
+    onValueChange: (event: ui.ValueEvent) -> (),
+}
 
 type Drag = {
     initial: number,
@@ -9,7 +17,7 @@ type Drag = {
 }
 
 -- The VM releases the key even when a removed target gets no final event.
-local gestures: { [types.Gesture]: Drag } = setmetatable({}, { __mode = "k" })
+local gestures: { [ui.Gesture]: Drag } = setmetatable({}, { __mode = "k" })
 local value = {}
 
 --[[
@@ -17,9 +25,9 @@ local value = {}
     projects total pointer displacement onto the control's range.
 ]]
 function value.bind(
-    props: types.ValueProps,
-    movement: (types.DragEvent) -> number
-): (number, (types.DragEvent) -> ())
+    props: ValueProps,
+    movement: (ui.DragEvent) -> number
+): (number, (ui.DragEvent) -> ())
     local min = props.min or 0
     local max = props.max or 1
     local span = max - min
@@ -29,7 +37,7 @@ function value.bind(
     local initial = math.clamp(props.value, min, max)
     local onValueChange = props.onValueChange
 
-    local function onDrag(event: types.DragEvent): ()
+    local function onDrag(event: ui.DragEvent): ()
         local key = event.gesture
         if event.phase == "start" then
             gestures[key] = { initial = initial, min = min, span = span, previous = 0, travel = 0 }
