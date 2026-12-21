@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
+
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -18,10 +22,12 @@ use super::shortcuts::{self, Command};
 use super::workspaces::{COUNT, Workspaces};
 use crate::extensions::Extensions;
 use crate::region::Region;
+use crate::{Directories, Project};
 
 actions!(lightforest, [ReloadExtension]);
 
 pub struct Desktop {
+    project: Option<Project>,
     theme: Theme,
     navigation: Navigation,
     drags: DragHandle,
@@ -37,12 +43,22 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        project: Option<Project>,
+        global: Option<Directories>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let theme = Theme::default();
         let [left, right] = [RegionId(1), RegionId(2)];
         let layout = Layout::split(left, Direction::Right, right);
         let regions = [left, right].map(|id| (id, cx.new(|_| Region::default())));
-        let extensions = cx.new(|cx| Extensions::discover(theme, window.to_async(cx)));
+        let local = project
+            .as_ref()
+            .map(|p| ("Project", p.directories().extensions.clone()));
+        let global = global.map(|dirs| ("Global", dirs.extensions));
+        let roots = local.into_iter().chain(global);
+        let extensions = cx.new(|cx| Extensions::new(theme, window.to_async(cx), roots));
         cx.observe(&extensions, |_, _, cx| cx.notify()).detach();
         cx.bind_keys([KeyBinding::new("ctrl-r", ReloadExtension, None)]);
         let space = Space::new(layout.clone(), window, cx);
@@ -66,7 +82,8 @@ impl Desktop {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self {
+        let desktop = Self {
+            project,
             theme,
             navigation: Navigation::default(),
             drags: DragHandle::new(cx),
@@ -79,7 +96,9 @@ impl Desktop {
             last_send: None,
             regions,
             extensions,
-        }
+        };
+        window.set_document_path(desktop.project.as_ref().map(Project::root));
+        desktop
     }
 
     fn surface(&self) -> Surface {
@@ -282,67 +301,4 @@ impl Render for Desktop {
                 )
             }))
     }
-}
-
-#[cfg(all(test, debug_assertions))]
-#[gpui::test]
-async fn drawer_loads_into_focus_and_ctrl_r_replaces_only_that_view(cx: &mut gpui::TestAppContext) {
-    use std::fs;
-
-    use gpui::{Modifiers, VisualTestContext};
-    use tempfile::tempdir;
-
-    fn click(cx: &mut VisualTestContext, selector: &'static str) {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let bounds = cx.debug_bounds(selector).expect("expected visible control");
-        cx.simulate_click(bounds.center(), Modifiers::default());
-    }
-
-    cx.executor().allow_parking();
-    let (desktop, cx) = cx.add_window_view(Desktop::new);
-    let root = tempdir().unwrap();
-    let window = cx.update(|window, cx| window.to_async(cx));
-    let (focused, other) = desktop.update(cx, |desktop, cx| {
-        desktop.navigation.sidebar.open();
-        desktop.extensions.update(cx, |ext, cx| {
-            *ext = Extensions::new(desktop.theme, window, [("Workspace", root.path().into())]);
-            cx.notify();
-        });
-        let focused = desktop.focused_region(cx).unwrap();
-        let other = desktop
-            .regions
-            .iter()
-            .find(|(_, region)| region != focused)
-            .unwrap();
-        (focused.clone(), other.1.clone())
-    });
-    let path = root.path().join("counter");
-    fs::create_dir(&path).unwrap();
-    fs::write(path.join("extension.toml"), "[app]\npath = '.'").unwrap();
-    fs::write(
-        path.join("init.luau"),
-        include_str!("../../../.lightforest/extensions/01-counter/app/init.luau"),
-    )
-    .unwrap();
-    click(cx, "scan-extensions");
-    click(cx, "load-counter");
-    let extensions = cx.read(|cx| desktop.read(cx).extensions.clone());
-    cx.condition(&extensions, |state, _| {
-        state.entries().any(|(_, id, _)| state.is_loaded(id))
-    })
-    .await;
-    assert!(cx.read(|cx| focused.read(cx).view_id().is_none()));
-    click(cx, "open-counter");
-    cx.condition(&focused, |region, _| region.view_id().is_some())
-        .await;
-    let original = cx.read(|cx| focused.read(cx).view_id().unwrap());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_keystrokes("ctrl-r");
-    cx.condition(&focused, |region, _| {
-        region.view_id().is_some_and(|id| id != original)
-    })
-    .await;
-    assert!(cx.read(|cx| other.read(cx).view_id().is_none()));
-    click(cx, "unload-extension");
-    assert!(cx.read(|cx| focused.read(cx).view_id().is_none()));
 }

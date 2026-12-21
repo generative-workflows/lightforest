@@ -1,11 +1,14 @@
 mod desktop;
 mod extensions;
+mod project;
 mod region;
 
 use gpui::{AppContext, WindowOptions};
 use lightforest_ui::fonts;
 
 use desktop::Desktop;
+
+pub use project::{Directories, Project};
 
 /// Run the Lightforest desktop application.
 pub fn run() {
@@ -24,7 +27,10 @@ pub fn run() {
 
         let window = cx.open_window(WindowOptions::default(), |window, cx| {
             window.set_window_title("Lightforest");
-            cx.new(|cx| Desktop::new(window, cx))
+            let project = Project::open(".")
+                .inspect_err(|error| eprintln!("Cannot open the working directory. {error}"))
+                .ok();
+            cx.new(|cx| Desktop::new(project, Directories::global(), window, cx))
         });
         cx.spawn(async move |cx| match window.await {
             Ok(_) => cx.update(|cx| cx.activate(true)),

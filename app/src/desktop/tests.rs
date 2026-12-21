@@ -6,7 +6,7 @@ use lightforest_ui::theme::Theme;
 use super::Desktop;
 
 fn desktop(cx: &mut TestAppContext) -> &mut VisualTestContext {
-    let (_, cx) = cx.add_window_view(Desktop::new);
+    let (_, cx) = cx.add_window_view(|window, cx| Desktop::new(None, None, window, cx));
     draw(cx);
     cx
 }

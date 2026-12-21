@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -42,14 +41,6 @@ pub struct Extensions {
 }
 
 impl Extensions {
-    pub fn discover(theme: Theme, window: AsyncWindowContext) -> Self {
-        let workspace = env::current_dir()
-            .ok()
-            .map(|path| ("Workspace", path.join(".lightforest/extensions")));
-        let global = dirs::data_dir().map(|path| ("Global", path.join("lightforest/extensions")));
-        Self::new(theme, window, workspace.into_iter().chain(global))
-    }
-
     pub fn new(
         theme: Theme,
         window: AsyncWindowContext,
@@ -386,8 +377,8 @@ mod integration {
         let dir = tempdir().unwrap();
         let path = write_app(dir.path(), "one");
         let window = window(cx);
-        let extensions = cx
-            .new(|_| Extensions::new(Theme::default(), window, [("Workspace", dir.path().into())]));
+        let extensions =
+            cx.new(|_| Extensions::new(Theme::default(), window, [("Project", dir.path().into())]));
         let region = cx.new(|_| Region::default());
         let id = cx.read(|cx| extensions.read(cx).entries().next().unwrap().1);
         extensions.update(cx, |state, cx| {

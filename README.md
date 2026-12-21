@@ -29,8 +29,8 @@ old instance keeps all its views.
 
 Create a directory under either of these locations.
 
-- Workspace — `.lightforest/extensions/` under the working directory at launch.
-- Global — `lightforest/extensions/` under the user's OS data directory
+- Project — `.lightforest/extensions/` under the working directory at launch.
+- Global — `lightforest/extensions/` under the user's local data directory
   (for example, `~/.local/share/lightforest/extensions/` on Linux by default).
 
 Put an `extension.toml` in the new directory.
