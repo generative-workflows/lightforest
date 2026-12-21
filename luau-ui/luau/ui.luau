@@ -1,8 +1,11 @@
 local types = require("./ui/internal/types")
+local icons = require("./icons")
 local knob = require("./ui/knob")
 local slider = require("./ui/slider")
 local scrolling = require("./ui/scrollbar")
 local signal = require("./ui/signal")
+local clip = require("./ui/clip")
+local timeline = require("./ui/timeline")
 
 export type Element = types.Element
 export type View = { build: () -> Element }
@@ -137,6 +140,35 @@ export type Channel = types.Channel
 export type SpectrumProps = types.SpectrumProps
 export type PlayheadProps = types.PlayheadProps
 export type WaveformProps = types.WaveformProps
+export type TimeScaleProps = types.TimeScaleProps
+export type TrackGridProps = types.TrackGridProps
+export type LineProps = types.LineProps
+export type TrackHeadingProps = types.TrackHeadingProps
+export type ClipFaceProps = types.ClipFaceProps
+export type EnvelopeProps = types.EnvelopeProps
+export type KeyCurveProps = types.KeyCurveProps
+export type RangeTrackProps = types.RangeTrackProps
+export type TimelineRulerProps = types.TimelineRulerProps
+export type TimelinePlayheadProps = types.TimelinePlayheadProps
+export type TrackHeaderProps = types.TrackHeaderProps
+export type Clip = types.Clip
+export type ClipEvent = types.ClipEvent
+export type ClipItem = types.ClipItem
+export type ClipBlockProps = types.ClipBlockProps
+export type ClipWaveformProps = types.ClipWaveformProps
+export type TrackLaneProps = types.TrackLaneProps
+export type Key = types.Key
+export type KeyEvent = types.KeyEvent
+export type KeyLaneProps = types.KeyLaneProps
+export type PlaybackRange = types.PlaybackRange
+export type RangeEvent = types.RangeEvent
+export type PlaybackRangeProps = types.PlaybackRangeProps
+export type TimecodeProps = types.TimecodeProps
+export type PlaybackAction = types.PlaybackAction
+export type PlaybackControlsProps = types.PlaybackControlsProps
+export type PlaybackModeProps = types.PlaybackModeProps
+export type RulerUnitsProps = types.RulerUnitsProps
+export type InOutReadoutProps = types.InOutReadoutProps
 
 type SpectrumLayer = { samples: signal.Samples, color: number }
 type Header = (string, boolean, Props) -> Element
@@ -158,6 +190,7 @@ type Native = {
     groupHeader: Header,
     controlTab: Header,
     choiceTab: Header,
+    choiceSegment: Header,
     controlStrip: () -> Element,
     footerGrip: (Props) -> Element,
     footerPanel: ({Element}, Props?) -> Element,
@@ -166,6 +199,17 @@ type Native = {
     spectrumBars: ({SpectrumLayer}, Props) -> Element,
     waveformBars: (signal.Samples, number, Props) -> Element,
     seekTrack: (ProgressProps) -> Element,
+    timeScale: (TimeScaleProps) -> Element,
+    trackGrid: (TrackGridProps) -> Element,
+    playhead: (LineProps) -> Element,
+    trackHeading: (TrackHeadingProps) -> Element,
+    clipFace: (ClipFaceProps) -> Element,
+    peakEnvelope: (signal.Samples, EnvelopeProps) -> Element,
+    keyCurve: (KeyCurveProps) -> Element,
+    rangeTrack: (RangeTrackProps) -> Element,
+    timeReadout: (string, Props?) -> Element,
+    transportButton: (Icon, boolean, Props) -> Element,
+    inOutReadout: (string, string, Props) -> Element,
     navigationMessage: (string, Props?) -> Element,
     navigationStatus: (string, Props?) -> Element,
     sigil: (number, Props?) -> Element,
@@ -542,6 +586,151 @@ function ui.waveform(props: WaveformProps): Element
     local view = signal.interval(props.interval)
     return native.waveformBars(signal.samples(props.peaks, view, false), math.clamp(props.value, 0, 1),
         signal.controls(props, view, props.onIntervalChange, props))
+end
+
+--[[ Draw equally spaced labels with quarter ticks. ]]
+function ui.timeScale(props: TimeScaleProps): Element
+    return native.timeScale(props)
+end
+
+--[[ Draw the same quarter ticks as ui.timeScale behind optional lane content. ]]
+function ui.trackGrid(props: TrackGridProps): Element
+    return native.trackGrid(props)
+end
+
+--[[ Draw a vertical line at a normalized position with an optional cap. ]]
+function ui.playhead(props: LineProps): Element
+    return native.playhead(props)
+end
+
+--[[ Draw a track title with a 24-bit color stripe and optional selection. ]]
+function ui.trackHeading(props: TrackHeadingProps): Element
+    return native.trackHeading(props)
+end
+
+--[[ Draw a caption and optional preview beneath the selection outline and normalized fades. ]]
+function ui.clipFace(props: ClipFaceProps): Element
+    return native.clipFace(props)
+end
+
+--[[ Draw centered peak magnitudes in a normalized source interval. ]]
+function ui.peakEnvelope(props: EnvelopeProps): Element
+    return clip.envelope(native, props)
+end
+
+--[[ Connect the supplied normalized points in order. Y increases upwards. ]]
+function ui.keyCurve(props: KeyCurveProps): Element
+    return native.keyCurve(props)
+end
+
+--[[ Draw brackets at normalized start and finish positions. ]]
+function ui.rangeTrack(props: RangeTrackProps): Element
+    return native.rangeTrack(props)
+end
+
+--[[ Display a formatted time string. ]]
+function ui.timeReadout(text: string, props: Props?): Element
+    return native.timeReadout(text, props)
+end
+
+--[[
+    Seek in 0–1 across the full duration. Supply frameRate for seconds and frames.
+    With onIntervalChange, wheel to zoom at the pointer, scroll sideways or
+    Alt-drag to pan. Store the interval in the view and share it with the lanes.
+]]
+function ui.timelineRuler(props: TimelineRulerProps): Element
+    return timeline.ruler(native, props)
+end
+
+--[[ Project a position in 0–1 into the visible interval. Hide it outside the view. ]]
+function ui.timelinePlayhead(props: TimelinePlayheadProps): Element
+    return timeline.playhead(native, props)
+end
+
+--[[ Select a track by ID. An optional mute action has its own click target. ]]
+function ui.trackHeader(props: TrackHeaderProps): Element
+    return timeline.header(native, props)
+end
+
+--[[
+    Stack clips, optional children and a playhead on a grid. Match the ruler's
+    frames, divisions and interval. Give every clip a stable view-wide ID.
+    Use both overflowX and overflowY = "scroll" on a fixed-width parent so
+    GPUI keeps horizontal panning separate from vertical scrolling.
+]]
+function ui.trackLane(props: TrackLaneProps): Element
+    return timeline.lane(native, props)
+end
+
+--[[
+    Position a clip in a full lane. Start, length, offset, sourceLength, fades and
+    snap are in whole frames. With onClipChange, drag the body to move or the
+    edges to trim. Alt-drag slips a source, Shift bypasses snap. Escape restores
+    the initial clip. Store event.clip and call ui.notify() for live previews.
+]]
+function ui.clipBlock(props: ClipBlockProps): Element
+    return clip.block(native, props)
+end
+
+--[[ Crop supplied peaks to the clip's source offset and length. ]]
+function ui.clipWaveform(props: ClipWaveformProps): Element
+    return clip.waveform(native, props)
+end
+
+--[[ Drag keys in time and value. Supply strictly increasing whole frames and values in 0–1. ]]
+function ui.keyLane(props: KeyLaneProps): Element
+    return timeline.keyLane(ui.keyCurve, props)
+end
+
+--[[ Sample ordered keys with linear interpolation or hold. An empty lane returns nil. ]]
+function ui.keyValueAt(points: {Key}, frame: number, hold: boolean?): number?
+    return timeline.keyValueAt(points, frame, hold)
+end
+
+--[[ Drag either end of a frame range. Start is inclusive and finish is exclusive. ]]
+function ui.playbackRange(props: PlaybackRangeProps): Element
+    return timeline.range(ui.rangeTrack, props)
+end
+
+--[[ Scrub a normalized position by one frame per pixel. Supply frameRate for HH:MM:SS:FF. ]]
+function ui.timecode(props: TimecodeProps): Element
+    return timeline.clock(native, props)
+end
+
+--[[ Send first, previous, toggle, next or last actions. The caller owns playback. ]]
+function ui.playbackControls(props: PlaybackControlsProps): Element
+    return timeline.controls(native, icons, props)
+end
+
+local function segments(props: TabsProps): Element
+    return ui.column({ tabs(native.choiceSegment, props, 1) }, {
+        width = props.width, height = props.height or 32, flex = props.flex or "none",
+    })
+end
+
+--[[ Choose between playing once and looping. ]]
+function ui.playbackMode(props: PlaybackModeProps): Element
+    return segments {
+        id = props.id, width = props.width or 102, height = props.height, flex = props.flex,
+        items = { { id = "loop", text = "Loop" }, { id = "once", text = "Once" } },
+        selected = if props.loop then "loop" else "once",
+        onSelect = function(key) props.onChange(key == "loop") end,
+    }
+end
+
+--[[ Choose between frame labels and seconds with a frame remainder. ]]
+function ui.rulerUnits(props: RulerUnitsProps): Element
+    return segments {
+        id = props.id, width = props.width or 148, height = props.height, flex = props.flex,
+        items = { { id = "seconds", text = "Seconds" }, { id = "frames", text = "Frames" } },
+        selected = if props.seconds then "seconds" else "frames",
+        onSelect = function(key) props.onChange(key == "seconds") end,
+    }
+end
+
+--[[ Display both playback boundaries in frames or seconds with a frame remainder. ]]
+function ui.inOutReadout(props: InOutReadoutProps): Element
+    return timeline.readout(native, props)
 end
 
 return table.freeze(ui)

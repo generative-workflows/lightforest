@@ -174,4 +174,76 @@ type Seek = {
 export type PlayheadProps = Layout & Seek & { id: string }
 export type WaveformProps = SignalProps & Seek & { peaks: {number} }
 
+export type TimeScaleProps = Props & { labels: {string} }
+export type TrackGridProps = Props & { divisions: number, content: Element? }
+export type LineProps = ProgressProps & { cap: boolean? }
+type Heading = { text: string, color: number, selected: boolean? }
+export type TrackHeadingProps = Props & Heading
+export type ClipFaceProps = TrackHeadingProps & { preview: Element?, fadeIn: number?, fadeOut: number? }
+export type EnvelopeProps = Props & { peaks: {number}, color: number, interval: Interval? }
+export type KeyCurveProps = Props & { points: {Point}, color: number }
+export type RangeTrackProps = Props & { start: number, finish: number }
+
+export type TimelineRulerProps = SignalProps & Seek & {
+    frames: number, frameRate: number?, divisions: number?,
+}
+export type TimelinePlayheadProps = Layout & { interval: Interval?, value: number, cap: boolean? }
+export type TrackHeaderProps = Dimensions & Heading & {
+    id: string, onSelect: (id: string) -> (),
+    muted: boolean?, onMuteChange: ((muted: boolean) -> ())?,
+}
+export type Clip = {
+    start: number, length: number,
+    offset: number?, sourceLength: number?,
+    fadeIn: number?, fadeOut: number?,
+}
+export type ClipEvent = {
+    id: string, phase: "start" | "update" | "end" | "cancel",
+    edit: "move" | "trimStart" | "trimEnd" | "slip", clip: Clip,
+}
+export type ClipItem = Heading & {
+    id: string, clip: Clip, peaks: {number}?, locked: boolean?,
+}
+type Editing = {
+    frames: number, interval: Interval?, snap: number?, onClipChange: ((event: ClipEvent) -> ())?,
+}
+export type ClipBlockProps = ClipItem & Editing
+export type ClipWaveformProps = Dimensions & {
+    clip: Clip, peaks: {number}, color: number,
+}
+export type TrackLaneProps = Dimensions & Editing & {
+    id: string, onIntervalChange: ((event: IntervalEvent) -> ())?,
+    clips: {ClipItem}?, divisions: number?, value: number?, children: {Element}?,
+}
+export type Key = { frame: number, value: number }
+export type KeyEvent = {
+    id: string, phase: "start" | "update" | "end" | "cancel",
+    index: number, key: Key,
+}
+export type KeyLaneProps = Layout & {
+    id: string, frames: number, interval: Interval?, keys: {Key}, color: number,
+    onKeyChange: (event: KeyEvent) -> (),
+}
+export type PlaybackRange = { start: number, finish: number }
+export type RangeEvent = {
+    id: string, phase: "start" | "update" | "end" | "cancel", range: PlaybackRange,
+}
+export type PlaybackRangeProps = Layout & {
+    id: string, frames: number, range: PlaybackRange, onRangeChange: (event: RangeEvent) -> (),
+}
+export type TimecodeProps = Layout & {
+    id: string, frames: number, frameRate: number?, value: number, onValueChange: (event: ValueEvent) -> (),
+}
+export type PlaybackAction = "first" | "previous" | "toggle" | "next" | "last"
+export type PlaybackControlsProps = Dimensions & {
+    id: string, playing: boolean, onAction: (action: PlaybackAction) -> (),
+}
+export type PlaybackModeProps = Dimensions & {
+    id: string, loop: boolean, onChange: (loop: boolean) -> (),
+}
+export type RulerUnitsProps = Dimensions & {
+    id: string, seconds: boolean, onChange: (seconds: boolean) -> (),
+}
+export type InOutReadoutProps = Dimensions & { range: PlaybackRange, frameRate: number? }
+
 return table.freeze({})

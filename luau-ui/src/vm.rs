@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use gpui::{
-    Axis, DefiniteLength, Edges, EntityId, Modifiers, Overflow, Pixels, Point, ScrollDelta,
+    Axis, DefiniteLength, Edges, EntityId, Modifiers, Overflow, Pixels, Point, Rgba, ScrollDelta,
     ScrollEvent, ScrollSource, TouchPhase, px, relative, rgb,
 };
 use lightforest_runtime::Instance;
@@ -350,6 +350,10 @@ fn samples(table: Table) -> mlua::Result<Arc<[f32]>> {
 }
 
 fn plot_samples(table: Table) -> mlua::Result<PlotSamples<Arc<[f32]>>> {
+    plot_slice(table, 1. / 64.)
+}
+
+fn plot_slice(table: Table, min_span: f32) -> mlua::Result<PlotSamples<Arc<[f32]>>> {
     let data = PlotSamples {
         values: samples(table.raw_get("values")?)?,
         first: table.raw_get("first")?,
@@ -361,21 +365,180 @@ fn plot_samples(table: Table) -> mlua::Result<PlotSamples<Arc<[f32]>>> {
         || data.first > data.total
         || data.values.len() > data.total - data.first
         || !(0.0..=1.0).contains(&data.start)
-        || !(1. / 64.0..=1.0).contains(&data.span)
+        || !(min_span..=1.0).contains(&data.span)
     {
         return Err(Error::runtime("expected a valid plot range"));
     }
     Ok(data)
 }
 
+fn color(props: &Table) -> mlua::Result<Rgba> {
+    let value = props
+        .raw_get::<Value>("color")?
+        .as_usize()
+        .filter(|&c| c <= 0xffffff)
+        .ok_or_else(|| Error::runtime("expected a 24-bit RGB color"))?;
+    Ok(rgb(value as u32))
+}
+
+fn timeline_bindings(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    let visual = |read: fn(&Table) -> mlua::Result<Node>| {
+        lua.create_function(move |lua, props: Table| {
+            let node = read(&props)?;
+            construct(lua, Some(props), |_| Ok(node))
+        })
+    };
+    ui.set(
+        "transportButton",
+        lua.create_function(
+            |lua, (glyph, primary, props): (UserDataRef<IconValue>, bool, Table)| {
+                construct(lua, Some(props), |_| {
+                    Ok(Node::TransportButton {
+                        glyph: *glyph,
+                        primary,
+                    })
+                })
+            },
+        )?,
+    )?;
+    ui.set(
+        "inOutReadout",
+        lua.create_function(|lua, (start, end, props): (String, String, Table)| {
+            construct(lua, Some(props), |_| Ok(Node::InOutReadout(start, end)))
+        })?,
+    )?;
+    ui.set(
+        "timeScale",
+        visual(|props| {
+            let labels: Table = props.raw_get("labels")?;
+            let mut values = Vec::new();
+            labels.for_each(|key: Value, label: Value| {
+                if key.as_usize() != Some(values.len() + 1) || values.len() == 256 {
+                    return Err(Error::runtime("expected a dense array of up to 256 labels"));
+                }
+                let Value::String(label) = label else {
+                    return Err(Error::runtime("expected a string label"));
+                };
+                values.push(label.to_str()?.to_owned());
+                Ok(())
+            })?;
+            Ok(Node::TimeScale(values))
+        })?,
+    )?;
+    ui.set(
+        "trackGrid",
+        lua.create_function(|lua, props: Table| {
+            let divisions = props
+                .raw_get::<Value>("divisions")?
+                .as_usize()
+                .filter(|n| (1..=256).contains(n))
+                .ok_or_else(|| Error::runtime("expected 1 to 256 divisions"))?;
+            let content: Option<f64> = props.raw_get("content")?;
+            construct(lua, Some(props), |build| {
+                Ok(Node::TrackGrid {
+                    divisions,
+                    content: content.map(|handle| build.index(handle)).transpose()?,
+                })
+            })
+        })?,
+    )?;
+    ui.set(
+        "playhead",
+        visual(|props| {
+            Ok(Node::Playhead {
+                value: fraction(props)?,
+                cap: props.raw_get("cap")?,
+            })
+        })?,
+    )?;
+    ui.set(
+        "trackHeading",
+        visual(|props| {
+            Ok(Node::TrackHeading {
+                text: props.raw_get("text")?,
+                color: color(props)?,
+                selected: props.raw_get("selected")?,
+            })
+        })?,
+    )?;
+    ui.set(
+        "clipFace",
+        lua.create_function(|lua, props: Table| {
+            let fade = |key| match props.raw_get::<Value>(key)? {
+                Value::Nil => Ok::<f32, Error>(0.),
+                value => Ok(finite(value, key)?.clamp(0., 1.)),
+            };
+            let text = props.raw_get("text")?;
+            let color = color(&props)?;
+            let selected = props.raw_get("selected")?;
+            let fades = [fade("fadeIn")?, fade("fadeOut")?];
+            let preview: Option<f64> = props.raw_get("preview")?;
+            construct(lua, Some(props), |build| {
+                Ok(Node::ClipFace {
+                    text,
+                    color,
+                    selected,
+                    fades,
+                    preview: preview.map(|handle| build.index(handle)).transpose()?,
+                })
+            })
+        })?,
+    )?;
+    ui.set(
+        "peakEnvelope",
+        lua.create_function(|lua, (samples, props): (Table, Table)| {
+            // A cropped preview can cover less than 1/64 of its source.
+            let peaks = plot_slice(samples, f32::MIN_POSITIVE)?;
+            let color = color(&props)?;
+            construct(lua, Some(props), |_| {
+                Ok(Node::PeakEnvelope { peaks, color })
+            })
+        })?,
+    )?;
+    ui.set(
+        "keyCurve",
+        visual(|props| {
+            let points: Table = props.raw_get("points")?;
+            let mut values = Vec::new();
+            points.for_each(|key: Value, p: Table| {
+                if key.as_usize() != Some(values.len() + 1) {
+                    return Err(Error::runtime("expected a dense array of points"));
+                }
+                let x = finite(p.raw_get("x")?, "x")?;
+                let y = finite(p.raw_get("y")?, "y")?;
+                values.push(Point::new(x, y));
+                Ok(())
+            })?;
+            Ok(Node::KeyCurve {
+                points: values.into(),
+                color: color(props)?,
+            })
+        })?,
+    )?;
+    ui.set(
+        "rangeTrack",
+        visual(|props| {
+            let start = finite(props.raw_get("start")?, "start")?;
+            let finish = finite(props.raw_get("finish")?, "finish")?;
+            if !(0.0..=1.0).contains(&start) || !(start..=1.0).contains(&finish) {
+                return Err(Error::runtime("expected 0 <= start <= finish <= 1"));
+            }
+            Ok(Node::RangeTrack { start, finish })
+        })?,
+    )?;
+    Ok(())
+}
+
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
+    timeline_bindings(lua, &ui)?;
     let text = |node: fn(String) -> Node| {
         lua.create_function(move |lua, (text, props): (String, Option<Table>)| {
             construct(lua, props, |_| Ok(node(text)))
         })
     };
     ui.set("text", text(Node::Text)?)?;
+    ui.set("timeReadout", text(Node::TimeReadout)?)?;
     ui.set("title", text(Node::Title)?)?;
     ui.set("label", text(Node::Label)?)?;
     ui.set("axisLabel", text(Node::AxisLabel)?)?;
@@ -394,6 +557,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     ui.set("groupHeader", labeled(Node::GroupHeader)?)?;
     ui.set("controlTab", labeled(Node::ControlTab)?)?;
     ui.set("choiceTab", labeled(Node::ChoiceTab)?)?;
+    ui.set("choiceSegment", labeled(Node::ChoiceSegment)?)?;
     ui.set(
         "controlStrip",
         lua.create_function(|lua, ()| construct(lua, None, |_| Ok(Node::ControlStrip)))?,
@@ -444,15 +608,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
                 if key.as_usize() != Some(layers.len() + 1) {
                     return Err(Error::runtime("expected a dense array of channels"));
                 }
-                let color = channel
-                    .raw_get::<Value>("color")?
-                    .as_usize()
-                    .filter(|&c| c <= 0xffffff)
-                    .ok_or_else(|| Error::runtime("expected a 24-bit RGB color"))?;
-                layers.push((
-                    plot_samples(channel.raw_get("samples")?)?,
-                    rgb(color as u32),
-                ));
+                layers.push((plot_samples(channel.raw_get("samples")?)?, color(&channel)?));
                 Ok(())
             })?;
             construct(lua, Some(props), |_| Ok(Node::Spectrum(layers)))

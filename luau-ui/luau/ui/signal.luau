@@ -59,11 +59,25 @@ local function shift(start: number, span: number): Interval
     return { start = math.clamp(start, 0, 1 - span), span = span }
 end
 
-local function zoom(view: Interval, change: (types.IntervalEvent) -> ()): types.Stopped<(types.WheelEvent) -> ()>
+function signal.panWheel(event: types.WheelEvent, width: number, view: Interval, change: (types.IntervalEvent) -> ()): ()
+    local delta = event.delta
+    if math.abs(delta.x) <= math.abs(delta.y) then return end
+    local dx = if delta.unit == "lines" then delta.x * 32 else delta.x
+    local nextView = shift(view.start - dx / width * view.span, view.span)
+    if nextView.start ~= view.start then
+        change({ id = event.id, phase = "end", interval = nextView })
+    end
+end
+
+local function zoom(view: Interval, change: (types.IntervalEvent) -> (), panX: boolean?): types.Stopped<(types.WheelEvent) -> ()>
     local function wheel(event: types.WheelEvent): ()
         local frame, delta = bounds[event.currentTarget], event.delta
         if not frame or frame.width <= 0 or active[event.currentTarget] then return end
-        if delta.y == 0 or math.abs(delta.x) > math.abs(delta.y) then return end
+        if math.abs(delta.x) > math.abs(delta.y) then
+            if panX then signal.panWheel(event, frame.width, view, change) end
+            return
+        end
+        if delta.y == 0 then return end
         local dy = if delta.unit == "lines" then delta.y * 32 else delta.y
         local span = math.clamp(view.span / 2 ^ math.clamp(dy / 240, -6, 6), 1 / 64, 1)
         if span == view.span then return end
@@ -80,7 +94,8 @@ function signal.controls(
     props: types.Layout & { id: string },
     view: Interval,
     change: ((types.IntervalEvent) -> ())?,
-    playhead: types.PlayheadProps?
+    playhead: types.PlayheadProps?,
+    panX: boolean?
 ): types.Props
     local initialValue = if playhead then playhead.value else 0
     local onValueChange = if playhead then playhead.onValueChange else nil
@@ -130,7 +145,7 @@ function signal.controls(
         id = props.id, width = props.width, height = props.height, flex = props.flex,
         overflowX = props.overflowX, overflowY = props.overflowY,
         onBounds = if change or playhead then measure else nil,
-        onWheel = if change then zoom(view, change) else nil,
+        onWheel = if change then zoom(view, change, panX) else nil,
         dragStart = "immediate",
         onDrag = if change or playhead then drag else nil,
     }

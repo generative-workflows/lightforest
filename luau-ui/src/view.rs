@@ -7,10 +7,12 @@ use gpui::{
     px, rgb,
 };
 use lightforest_ui::components::{
-    axis_label, branch_header, caption, choice_tab, control_strip, control_tab, dial, elapsed_time,
-    footer_grip, footer_panel, group_header, label, labeled_dial, level_meter, media_placeholder,
-    navigation_heading, navigation_item, navigation_message, navigation_status, progress, rule,
-    scope, scroll_thumb, seek_track, sigil, slider_track, sparkbars, sparkline, spectrum, title,
+    axis_label, branch_header, caption, choice_segment, choice_tab, clip_face, control_strip,
+    control_tab, dial, elapsed_time, footer_grip, footer_panel, group_header, in_out_readout,
+    key_curve, label, labeled_dial, level_meter, media_placeholder, navigation_heading,
+    navigation_item, navigation_message, navigation_status, peak_envelope, playhead, progress,
+    range_track, rule, scope, scroll_thumb, seek_track, sigil, slider_track, sparkbars, sparkline,
+    spectrum, time_readout, time_scale, title, track_grid, track_heading, transport_button,
     waveform,
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
@@ -256,6 +258,41 @@ impl View {
             Node::Spectrum(channels) => spectrum(&self.theme, channels.clone()),
             Node::Waveform { peaks, playhead } => waveform(peaks.clone(), *playhead),
             Node::SeekTrack(value) => seek_track(&self.theme, *value),
+            Node::TimeScale(labels) => time_scale(&self.theme, labels.iter().cloned()),
+            Node::TrackGrid { divisions, content } => {
+                track_grid(&self.theme, *divisions).children(content.as_ref().map(render_child))
+            }
+            Node::Playhead { value, cap } => playhead(&self.theme, *value, *cap),
+            Node::TrackHeading {
+                text,
+                color,
+                selected,
+            } => track_heading(&self.theme, text.clone(), *color, *selected),
+            Node::ClipFace {
+                text,
+                color,
+                selected,
+                fades,
+                preview,
+            } => clip_face(
+                &self.theme,
+                text.clone(),
+                *color,
+                *selected,
+                *fades,
+                preview.as_ref().map(render_child),
+            ),
+            Node::PeakEnvelope { peaks, color } => peak_envelope(peaks.clone(), *color),
+            Node::KeyCurve { points, color } => key_curve(&self.theme, points.clone(), *color),
+            Node::RangeTrack { start, finish } => range_track(&self.theme, *start, *finish),
+            Node::TimeReadout(text) => time_readout(&self.theme, text.clone()),
+            Node::InOutReadout(start, end) => {
+                in_out_readout(&self.theme, start.clone(), end.clone())
+            }
+            Node::ChoiceSegment(text, active) => choice_segment(&self.theme, text.clone(), *active),
+            Node::TransportButton { glyph, primary } => {
+                transport_button(&self.theme, *glyph, *primary)
+            }
             Node::LevelMeter {
                 value,
                 peak,
@@ -296,6 +333,8 @@ impl View {
                     | Node::GroupHeader(..)
                     | Node::BranchHeader(..)
                     | Node::ChoiceTab(..)
+                    | Node::ChoiceSegment(..)
+                    | Node::TransportButton { .. }
             ),
             |el| el.active(|style| style.bg(self.theme.control.blend(self.theme.pressed))),
         );

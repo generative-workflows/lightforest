@@ -146,6 +146,46 @@ pub enum Node {
         playhead: f32,
     },
     SeekTrack(f32),
+    TimeScale(Vec<String>),
+    TrackGrid {
+        divisions: usize,
+        content: Option<usize>,
+    },
+    Playhead {
+        value: f32,
+        cap: bool,
+    },
+    TrackHeading {
+        text: String,
+        color: Rgba,
+        selected: bool,
+    },
+    ClipFace {
+        text: String,
+        color: Rgba,
+        selected: bool,
+        fades: [f32; 2],
+        preview: Option<usize>,
+    },
+    PeakEnvelope {
+        peaks: PlotSamples<Arc<[f32]>>,
+        color: Rgba,
+    },
+    KeyCurve {
+        points: Arc<[Point<f32>]>,
+        color: Rgba,
+    },
+    RangeTrack {
+        start: f32,
+        finish: f32,
+    },
+    TimeReadout(String),
+    InOutReadout(String, String),
+    ChoiceSegment(String, bool),
+    TransportButton {
+        glyph: IconValue,
+        primary: bool,
+    },
     LevelMeter {
         value: f32,
         peak: Option<f32>,
@@ -200,6 +240,10 @@ fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) 
         | Node::FooterPanel(children)
         | Node::Grid { children, .. } => children.iter().copied().try_for_each(visit),
         Node::Stack(layers) => layers.iter().map(|layer| layer.child).try_for_each(visit),
+        Node::TrackGrid { content, .. }
+        | Node::ClipFace {
+            preview: content, ..
+        } => content.iter().copied().try_for_each(visit),
         _ => Ok(()),
     }
 }
