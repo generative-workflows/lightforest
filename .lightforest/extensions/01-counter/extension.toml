@@ -1,0 +1,4 @@
+name = "Counter"
+
+[app]
+path = "app"

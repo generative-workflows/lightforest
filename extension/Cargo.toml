@@ -5,13 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
-futures-lite.workspace = true
-gpui.workspace = true
-lightforest-luau-ui.workspace = true
-lightforest-runtime.workspace = true
-lightforest-ui.workspace = true
-tokio.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }

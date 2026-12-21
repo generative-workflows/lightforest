@@ -1,14 +1,11 @@
-use gpui::{
-    App, Div, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, rgb,
-};
-use lightforest_ui::components::label;
+use gpui::{App, Div, Entity, ParentElement, StatefulInteractiveElement, Styled, Window, px, rgb};
 use lightforest_ui::icons::{Lightforest, icon};
 use lightforest_ui::layout::{column, row};
 use lightforest_ui::theme::Theme;
 use lightforest_workspace::sidebar::{Sidebar, rail_item};
 
-use crate::extensions::Extensions;
+use crate::extensions::{self, Extensions};
+use crate::region::Region;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -67,9 +64,15 @@ impl Navigation {
             )
     }
 
-    pub fn drawer(&self, theme: &Theme, extensions: Option<&Extensions>) -> Div {
+    pub fn drawer(
+        &self,
+        theme: &Theme,
+        extensions: &Entity<Extensions>,
+        target: Option<&Entity<Region>>,
+        cx: &App,
+    ) -> Div {
         match self.tool {
-            Tool::Extensions => extension_list(theme, extensions),
+            Tool::Extensions => extensions::drawer(theme, extensions, target, cx),
         }
     }
 }
@@ -80,50 +83,6 @@ fn heading(theme: &Theme) -> Div {
         .flex_none()
         .border_b_1()
         .border_color(rgb(0x323232))
-}
-
-fn extension_list(theme: &Theme, extensions: Option<&Extensions>) -> Div {
-    let mut paths = extensions
-        .into_iter()
-        .flat_map(Extensions::paths)
-        .peekable();
-    let empty = paths.peek().is_none();
-    let items = paths.map(|path| {
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        row()
-            .flex_none()
-            .h(theme.control_height)
-            .gap(theme.gap * 2.)
-            .child(div().size(theme.gap * 1.5).rounded_full().bg(theme.accent))
-            .child(label(theme, name).truncate())
-    });
-    column()
-        .size_full()
-        .child(
-            heading(theme)
-                .px(theme.gap * 4.)
-                .child(label(theme, "Extensions").font_weight(FontWeight::SEMIBOLD)),
-        )
-        .child(
-            column()
-                .id("extension-list")
-                .size_full()
-                .overflow_scroll()
-                .px(theme.gap * 4.)
-                .py(theme.gap * 2.)
-                .when(empty, |list| {
-                    list.child(
-                        label(theme, "No extensions loaded")
-                            .text_color(theme.muted)
-                            .py(theme.gap * 2.),
-                    )
-                })
-                .children(items),
-        )
 }
 
 #[cfg(test)]

@@ -1,18 +1,21 @@
 use std::fs;
-use std::path::Path;
 
 use anyhow::Result;
 use futures_lite::future::block_on;
-use lightforest_extension::ExtensionHost;
+use lightforest_app_host::AppHost;
 use tempfile::tempdir;
 
 #[test]
 fn start_multiple_instances_from_one_host() -> Result<()> {
     block_on(async {
-        let host = ExtensionHost::new()?;
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/01-counter");
-        let first = host.start(&path).await?;
-        let second = host.start(&path).await?;
+        let host = AppHost::new()?;
+        let dir = tempdir()?;
+        fs::write(
+            dir.path().join("init.luau"),
+            "return {init = function() end, createView = function() end}",
+        )?;
+        let first = host.start(dir.path()).await?;
+        let second = host.start(dir.path()).await?;
         drop(first);
         drop(second);
         Ok(())
@@ -22,7 +25,7 @@ fn start_multiple_instances_from_one_host() -> Result<()> {
 #[test]
 fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
     block_on(async {
-        let host = ExtensionHost::new()?;
+        let host = AppHost::new()?;
         let dir = tempdir()?;
         let path = dir.path().join("init.luau");
         fs::write(&path, "return {init = function() error('failed init') end}")?;
@@ -34,9 +37,10 @@ fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
         fs::write(
             &path,
             r#"
-            local app = require("@extension/app")
+            local ui = require("@app/ui")
+            local icons = require("@app/icons")
             return {
-                init = function() assert(type(app) == "table") end,
+                init = function() assert(type(ui.button) == "function" and type(icons) == "table") end,
                 createView = function() end,
             }
         "#,

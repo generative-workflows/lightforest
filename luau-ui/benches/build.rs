@@ -10,7 +10,7 @@ use lightforest_runtime::{InstanceConfig, Runtime};
 
 fn main() -> Result<()> {
     let mut criterion = Criterion::default().configure_from_args();
-    let runtime = Runtime::builder().library("extension", library()).build()?;
+    let runtime = Runtime::builder().library("app", library()).build()?;
     let module =
         runtime.load_module(Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/trees"))?;
     let mut app = TestAppContext::single();

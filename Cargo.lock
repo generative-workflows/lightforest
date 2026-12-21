@@ -3157,15 +3157,19 @@ name = "lightforest"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "gpui",
  "gpui_platform",
+ "lightforest-app-host",
  "lightforest-extension",
  "lightforest-ui",
  "lightforest-workspace",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
-name = "lightforest-extension"
+name = "lightforest-app-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3176,6 +3180,16 @@ dependencies = [
  "lightforest-ui",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "lightforest-extension"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

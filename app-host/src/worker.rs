@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
 pub enum Message {
-    CreateView(ViewConnection),
+    CreateView(ViewConnection, oneshot::Sender<Result<()>>),
     Ui(Event),
 }
 
@@ -40,16 +40,16 @@ impl Worker {
         })
     }
 
-    async fn handle(&mut self, message: Message) -> Result<()> {
-        match message {
-            Message::CreateView(connection) => {
-                let view = self.instance.call(self.create_view.clone(), ()).await?;
-                self.views
-                    .attach(&mut self.instance, view, connection)
-                    .await
-            }
-            Message::Ui(event) => self.views.dispatch(&mut self.instance, event).await,
-        }
+    async fn attach(&mut self, connection: ViewConnection) -> Result<()> {
+        let view = self
+            .instance
+            .call(self.create_view.clone(), ())
+            .await
+            .context("calling createView")?;
+        self.views
+            .attach(&mut self.instance, view, connection)
+            .await
+            .context("building initial view")
     }
 }
 
@@ -70,8 +70,15 @@ pub async fn run(
         return;
     }
     while let Some(message) = worker.instance.run_until(inbox.recv()).await {
-        if let Err(error) = worker.handle(message).await {
-            eprintln!("Extension view error in {}. {error:#}", path.display());
+        match message {
+            Message::CreateView(connection, ready) => {
+                let _ = ready.send(worker.attach(connection).await);
+            }
+            Message::Ui(event) => {
+                if let Err(error) = worker.views.dispatch(&mut worker.instance, event).await {
+                    eprintln!("App view error in {}. {error:#}", path.display());
+                }
+            }
         }
     }
 }

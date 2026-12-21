@@ -1,0 +1,17 @@
+[package]
+name = "lightforest-app-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+futures-lite.workspace = true
+gpui.workspace = true
+lightforest-luau-ui.workspace = true
+lightforest-runtime.workspace = true
+lightforest-ui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }

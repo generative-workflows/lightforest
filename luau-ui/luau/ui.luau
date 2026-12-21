@@ -231,7 +231,7 @@ function ui.sigil(size: number, props: Props?): Element
     return native.sigil(size, props)
 end
 
---[[ Draws an icon from @extension/icons. Size defaults to half the theme's control height. ]]
+--[[ Draws an icon from @app/icons. Size defaults to half the theme's control height. ]]
 function ui.icon(glyph: Icon, size: number?, layout: Layout?): Element
     return native.icon(glyph, size, layout)
 end

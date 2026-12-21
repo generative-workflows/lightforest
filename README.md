@@ -10,37 +10,62 @@ and resize it. Drag its grip to move it. Escape cancels a drag.
 
 ## Try an extension
 
-From the workspace root, run
+Run `cargo run` from this repository's root. Open **Extensions** in the left
+rail and choose **Load** on Counter. The app opens in the focused region.
+Focus the other region to load Controls or Signals alongside it.
+Loading another app into an occupied region replaces its current app after
+the new view builds successfully.
 
-```sh
-LIGHTFOREST_EXTENSION=extension/examples/01-counter cargo run
+Edit `.lightforest/extensions/01-counter/app/init.luau` and choose **Reload**
+or press **Ctrl+R** with that region focused. Lightforest rereads the manifest
+and starts a fresh instance. The old view stays interactive until the new
+instance initializes and builds its first view. If either step fails, the
+drawer displays the error and the old view keeps running. **Unload** stops
+the instance and clears the region.
+
+## Add an extension
+
+Create a directory under either of these locations.
+
+- Workspace — `.lightforest/extensions/` under the working directory at launch.
+- Global — `lightforest/extensions/` under the user's OS data directory
+  (for example, `~/.local/share/lightforest/extensions/` on Linux by default).
+
+Put an `extension.toml` in the new directory.
+
+```toml
+name = "Counter"
+
+[app]
+path = "app"
 ```
 
-The two regions share one Luau VM. Each call to `createView()` allocates a private
-counter. Click a button to increment it. Moving a region preserves its counter.
+The path points to a directory inside the extension containing `init.luau`.
+An extension with only assets can omit `[app]`. The name defaults to the
+directory name. Extensions can share a name, even in the same scope.
 
-Edit `extension/examples/01-counter/init.luau` and press **Ctrl+R** to start a
-fresh instance. A load or initialization error leaves the current extension
-running. Once startup succeeds and the app queues the new views, it drops the
-previous extension. The first builds happen asynchronously. A failed first
-build leaves that region empty and logs the error to stderr.
+Lightforest scans immediate children at startup and when you choose **Scan**.
+Scanning never executes code. If you remove a running extension's directory,
+you can still use its current view until you unload or replace it.
 
 ## Workspace
 
-- `app/` owns the GPUI main thread, regions, and running extensions.
-  The example uses the source directory as the extension identity.
-- `extension/` shares a runtime across instances and starts one thread per
-  instance. Dropping an extension requests shutdown. Its views can outlive it.
+- `app/` owns the GPUI main thread, regions, extension registries, and activation.
+- `extension/` reads and validates extension manifests.
+- `app-host/` shares a runtime across instances and starts one thread per
+  application script. Dropping an instance requests shutdown.
 - `luau-ui/` owns the typed Luau wrappers, VM-local callbacks, transferable
   trees, and GPUI views. It can be registered independently of the app.
 
-An extension exports `init()` and `createView()`. Each view has a `build()`
+A Luau app imports `@app/ui` and `@app/icons` as needed and exports `init()`
+and `createView()`. Each view has a `build()`
 function returning a fresh tree. Use `ui.column(children)` or
 `ui.grid { columns = 2, children = children }` to arrange text and buttons.
 Children are a dense array of elements from the current build. Each element
 can appear once in a tree, up to 256 levels deep including the root. Call `ui.notify()`
 in a click callback to rebuild that view after the callback returns. The
-worker processes events serially. The `@extension/app` module is an empty stub.
+worker processes events serially. Filesystem, network, and process access
+remain disabled by default.
 
 Run `cargo test --workspace` for the Rust and embedded Luau tests.
 

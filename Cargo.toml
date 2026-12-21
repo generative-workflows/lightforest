@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "extension", "luau-ui"]
+members = ["app", "app-host", "extension", "luau-ui"]
 
 [workspace.dependencies]
 anyhow = "1"

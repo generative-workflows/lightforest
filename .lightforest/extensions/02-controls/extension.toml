@@ -1,0 +1,4 @@
+name = "Controls"
+
+[app]
+path = "app"

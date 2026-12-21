@@ -1,4 +1,4 @@
 {
     "languageMode": "strict",
-    "aliases": { "extension": "./luau-ui/luau" }
+    "aliases": { "app": "./luau-ui/luau" }
 }

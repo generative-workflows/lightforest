@@ -1,4 +1,4 @@
-local ui = require("@extension/ui")
+local ui = require("@app/ui")
 
 local function init(): ()
 end

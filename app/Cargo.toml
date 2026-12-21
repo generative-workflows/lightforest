@@ -5,8 +5,15 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+dirs = "6"
 gpui.workspace = true
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
+lightforest-app-host = { path = "../app-host" }
+lightforest-extension = { path = "../extension" }
 lightforest-ui.workspace = true
 lightforest-workspace.workspace = true
-lightforest-extension = { path = "../extension" }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

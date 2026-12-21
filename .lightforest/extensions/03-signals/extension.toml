@@ -1,0 +1,4 @@
+name = "Signals"
+
+[app]
+path = "app"

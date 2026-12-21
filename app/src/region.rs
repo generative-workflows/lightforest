@@ -1,5 +1,5 @@
 use gpui::{Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
-use lightforest_extension::View;
+use lightforest_app_host::View;
 
 #[derive(Default)]
 pub struct Region {
@@ -7,8 +7,13 @@ pub struct Region {
 }
 
 impl Region {
-    pub fn mount(&mut self, view: Entity<View>, cx: &mut Context<Self>) {
-        self.view = Some(view);
+    #[cfg(test)]
+    pub fn view_id(&self) -> Option<gpui::EntityId> {
+        self.view.as_ref().map(Entity::entity_id)
+    }
+
+    pub fn mount(&mut self, view: Option<Entity<View>>, cx: &mut Context<Self>) {
+        self.view = view;
         cx.notify();
     }
 }

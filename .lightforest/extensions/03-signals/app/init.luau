@@ -1,4 +1,4 @@
-local ui = require("@extension/ui")
+local ui = require("@app/ui")
 
 local profiles = {
     { id = "pure", text = "Sine" },
