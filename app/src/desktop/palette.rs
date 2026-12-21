@@ -221,20 +221,6 @@ fn help(ui: Theme) -> Div {
         .child(
             caption(
                 &ui,
-                "Drag the dotted grip to move. Drag an edge or corner to resize. Double-click the grip to maximize.",
-            )
-            .whitespace_normal(),
-        )
-        .child(
-            caption(
-                &ui,
-                "While moving, hold Shift to stay floating. Ctrl skips alignment and fitting. Esc cancels.",
-            )
-            .whitespace_normal(),
-        )
-        .child(
-            caption(
-                &ui,
                 "Drag a region onto a number or Shift-click a number to move and follow.",
             )
             .whitespace_normal(),
@@ -242,7 +228,9 @@ fn help(ui: Theme) -> Div {
         .child(
             caption(
                 &ui,
-                format!("{undo} to undo layout · Add Shift to redo"),
+                format!(
+                    "{undo} undo layout · Add Shift to redo · Ctrl bypasses snapping · Esc cancels"
+                ),
             )
             .whitespace_normal(),
         )
