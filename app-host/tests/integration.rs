@@ -1,9 +1,37 @@
 use std::fs;
+use std::path::Path;
 
 use anyhow::Result;
 use futures_lite::future::block_on;
+use gpui::TestAppContext;
 use lightforest_app_host::AppHost;
 use tempfile::tempdir;
+
+#[gpui::test]
+fn bundled_extensions_open_every_registration(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let host = AppHost::new().unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.lightforest/extensions");
+    for (directory, ids) in [
+        ("01-counter", &["counter", "summary"][..]),
+        ("02-controls", &["controls"][..]),
+        ("03-signals", &["signals"][..]),
+        ("04-timeline", &["timeline"][..]),
+    ] {
+        let app = block_on(host.start(&examples.join(directory).join("app"))).unwrap();
+        assert!(
+            app.views()
+                .iter()
+                .map(|view| view.id.as_str())
+                .eq(ids.iter().copied())
+        );
+        for id in ids {
+            let _view =
+                block_on(cx.update(|cx| app.open_view(id, Default::default(), cx))).unwrap();
+        }
+        cx.run_until_parked();
+    }
+}
 
 #[test]
 fn start_multiple_instances_from_one_host() -> Result<()> {
@@ -12,10 +40,11 @@ fn start_multiple_instances_from_one_host() -> Result<()> {
         let dir = tempdir()?;
         fs::write(
             dir.path().join("init.luau"),
-            "return {init = function() end, createView = function() end}",
+            "return {init = function() end}",
         )?;
         let first = host.start(dir.path()).await?;
         let second = host.start(dir.path()).await?;
+        assert!(first.views().is_empty());
         drop(first);
         drop(second);
         Ok(())
@@ -31,21 +60,68 @@ fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
         fs::write(&path, "return {init = function() error('failed init') end}")?;
         let error = host.start(dir.path()).await.err().unwrap();
         assert!(format!("{error:#}").contains("failed init"));
-        fs::write(&path, "return {init = function() end}")?;
-        let error = host.start(dir.path()).await.err().unwrap();
-        assert!(error.to_string().contains("createView"));
         fs::write(
             &path,
             r#"
-            local ui = require("@app/ui")
-            local icons = require("@app/icons")
-            return {
-                init = function() assert(type(ui.button) == "function" and type(icons) == "table") end,
-                createView = function() end,
-            }
+            local app = require("@app/runtime")
+            local function register()
+                app.registerView { id = "one", name = "View", create = function() end }
+            end
+            return { init = function() register() register() end }
         "#,
         )?;
-        let _replacement = host.start(dir.path()).await?;
+        let error = host.start(dir.path()).await.err().unwrap();
+        assert!(format!("{error:#}").contains("duplicate view"));
+        fs::write(
+            &path,
+            r#"
+            local app = require("@app/runtime")
+            local icons = require("@app/icons")
+            local function create() error("opened during registration") end
+            return { init = function()
+                app.registerView { id = "two", name = "Preview", description = "Video", icon = icons.tabler.play, create = create }
+                app.registerView { id = "one", name = "Timeline", create = create }
+            end }
+        "#,
+        )?;
+        let replacement = host.start(dir.path()).await?;
+        let [preview, timeline] = replacement.views() else {
+            panic!("expected two registrations")
+        };
+        assert_eq!(preview.id, "two");
+        assert_eq!(preview.name, "Preview");
+        assert_eq!(preview.description.as_deref(), Some("Video"));
+        assert!(preview.icon.is_some());
+        assert_eq!(timeline.id, "one");
+        assert!(timeline.icon.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn apps_can_schedule_and_cancel_during_init() -> Result<()> {
+    block_on(async {
+        let dir = tempdir()?;
+        fs::write(
+            dir.path().join("init.luau"),
+            r#"
+            local time = require("@app/time")
+            local start = time.now()
+            return {init = function()
+                assert(time.now() >= start)
+                assert(not pcall(time.after, -1, error))
+                assert(not pcall(time.after, 0/0, error))
+                assert(not pcall(time.after, math.huge, error))
+                local cancel = time.after(0.001, error)
+                cancel()
+                cancel()
+                local stop = time.onFrame(error)
+                stop()
+                stop()
+            end}
+        "#,
+        )?;
+        let _app = AppHost::new()?.start(dir.path()).await?;
         Ok(())
     })
 }

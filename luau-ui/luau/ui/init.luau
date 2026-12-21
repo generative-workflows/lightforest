@@ -8,7 +8,11 @@ local clip = require("./ui/clip")
 local timeline = require("./ui/timeline")
 
 export type Element = types.Element
-export type View = { build: () -> Element }
+--[[ A weak reference to one mount. notify does nothing after it closes. ]]
+export type ViewHandle = { notify: (self: ViewHandle) -> () }
+
+--[[ dispose releases resources when the view closes while the app is running. ]]
+export type View = { build: () -> Element, dispose: (() -> ())? }
 
 --[[ An opaque value from an icon set, such as icons.tabler.play. ]]
 export type Icon = types.Icon

@@ -2,12 +2,14 @@ use std::path::PathBuf;
 use std::thread;
 
 use anyhow::{Context, Result};
-use futures_lite::future::block_on;
 use lightforest_runtime::Runtime;
 use lightforest_runtime::mlua::InterruptHandle;
+use tokio::runtime::Builder;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
 
+use crate::ViewInfo;
+use crate::time::Frames;
 use crate::worker::{self, Message};
 
 pub struct WorkerHandle {
@@ -17,14 +19,15 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    pub async fn start(runtime: Runtime, path: PathBuf) -> Result<Self> {
+    pub async fn start(runtime: Runtime, path: PathBuf) -> Result<(Self, Vec<ViewInfo>, Frames)> {
         let (sender, inbox) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let (ready, startup) = oneshot::channel();
+        let executor = Builder::new_current_thread().enable_time().build()?;
         thread::Builder::new()
             .name("lightforest-app".into())
             .spawn(move || {
-                block_on(async move {
+                executor.block_on(async move {
                     tokio::select! {
                         biased;
                         _ = stopped => {}
@@ -32,14 +35,18 @@ impl WorkerHandle {
                     }
                 });
             })?;
-        let interrupt = startup
+        let (interrupt, views, frames) = startup
             .await
             .context("app worker exited during startup")??;
-        Ok(Self {
-            sender,
-            interrupt,
-            _stop: stop,
-        })
+        Ok((
+            Self {
+                sender,
+                interrupt,
+                _stop: stop,
+            },
+            views,
+            frames,
+        ))
     }
 
     pub fn sender(&self) -> UnboundedSender<Message> {
@@ -71,7 +78,7 @@ mod tests {
         let dir = tempdir()?;
         fs::write(
             dir.path().join("init.luau"),
-            "return {init = function() end, createView = function() end}",
+            "return {init = function() end}",
         )?;
         let instance = host.start(dir.path()).await?;
         let events = instance.worker.sender();

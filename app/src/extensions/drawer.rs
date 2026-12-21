@@ -3,6 +3,7 @@ use gpui::{
     Styled, div, prelude::FluentBuilder, px,
 };
 use lightforest_ui::components::{button, caption, label};
+use lightforest_ui::icons::icon;
 use lightforest_ui::layout::{column, row};
 use lightforest_ui::theme::Theme;
 
@@ -73,17 +74,15 @@ pub fn drawer(
             }));
         } else if matches!(entry.contents, Contents::Assets) {
             actions = actions.child(caption(theme, "No app module"));
-        } else if let Some(region) = target.cloned() {
+        } else {
             let owner = extensions.clone();
             actions = actions.child(
                 button(theme, "load", "Load")
                     .debug_selector(|| format!("load-{folder}"))
                     .on_click(move |_, _, cx| {
-                        owner.update(cx, |extensions, cx| extensions.load(id, region.clone(), cx));
+                        owner.update(cx, |extensions, cx| extensions.load(id, cx));
                     }),
             );
-        } else {
-            actions = actions.child(caption(theme, "Select a region to load"));
         }
         if loaded || state.is_loading(id) {
             actions = actions.child(unload(
@@ -120,6 +119,7 @@ pub fn drawer(
                         .child(label(theme, entry.name.clone()).truncate()),
                 )
                 .child(caption(theme, format!("{scope} · {folder}")))
+                .children(view_rows(theme, extensions, id, target, cx))
                 .children(error.map(|message| diagnostic(theme, message)))
                 .child(actions.mt(theme.gap)),
         );
@@ -132,10 +132,71 @@ pub fn drawer(
                 .py(theme.gap * 3.)
                 .child(label(theme, name.to_owned()).truncate())
                 .child(caption(theme, "Directory removed"))
+                .children(view_rows(theme, extensions, id, target, cx))
                 .child(unload(theme, extensions, id, "Unload")),
         );
     }
     column().size_full().child(header).child(list)
+}
+
+fn view_rows(
+    theme: &Theme,
+    extensions: &Entity<Extensions>,
+    id: ExtensionId,
+    target: Option<&Entity<Region>>,
+    cx: &App,
+) -> Vec<impl gpui::IntoElement + use<>> {
+    let state = extensions.read(cx);
+    let current = target.and_then(|region| state.current(region));
+    state
+        .views(id)
+        .iter()
+        .map(|view| {
+            let mut title = row()
+                .gap(theme.gap)
+                .items_center()
+                .children(
+                    view.icon
+                        .map(|glyph| icon(glyph).text_color(theme.foreground)),
+                )
+                .child(label(theme, view.name.clone()).truncate().flex_1());
+            if let Some(region) = target.cloned() {
+                let owner = extensions.clone();
+                let key = view.id.clone();
+                let active = current == Some((id, key.as_str()));
+                if !state.is_loading(id) {
+                    let action = if active { "Close" } else { "Open" };
+                    title = title.child(
+                        button(theme, "toggle", action)
+                            .debug_selector({
+                                let selector = format!("{}-{key}", action.to_lowercase());
+                                move || selector.clone()
+                            })
+                            .on_click(move |_, _, cx| {
+                                owner.update(cx, |state, cx| {
+                                    if active {
+                                        state.close(&region, cx);
+                                    } else {
+                                        state.open(id, &key, region.clone(), cx);
+                                    }
+                                });
+                            }),
+                    );
+                }
+            } else {
+                title = title.child(caption(theme, "Select a region"));
+            }
+            column()
+                .id(gpui::SharedString::from(view.id.clone()))
+                .gap(theme.gap)
+                .child(title)
+                .children(
+                    view.description
+                        .as_ref()
+                        .map(|text| caption(theme, text.clone())),
+                )
+        })
+        .collect()
 }
 
 fn diagnostic(theme: &Theme, message: &str) -> Div {

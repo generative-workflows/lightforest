@@ -1,3 +1,4 @@
+local app = require("@app/runtime")
 local ui = require("@app/ui")
 
 local profiles = {
@@ -35,7 +36,7 @@ local function note(profile: string, cycles: number, gain: number): ({number}, {
     return samples, peaks, bins
 end
 
-local function createView(): ui.View
+local function createSignals(_view: ui.ViewHandle): ui.View
     local scroll = ui.scrollHandle()
     local profile, display = "odd", "wave"
     local controlsOpen, notesOpen = true, true
@@ -132,6 +133,7 @@ local function createView(): ui.View
 end
 
 local function init(): ()
+    app.registerView { id = "signals", name = "Signals", create = createSignals }
 end
 
-return { init = init, createView = createView }
+return { init = init }

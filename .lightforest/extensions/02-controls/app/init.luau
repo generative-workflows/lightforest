@@ -1,9 +1,7 @@
+local app = require("@app/runtime")
 local ui = require("@app/ui")
 
-local function init(): ()
-end
-
-local function createView(): ui.View
+local function createControls(_view: ui.ViewHandle): ui.View
     local gain = -12
 
     local function setGain(event: ui.ValueEvent): ()
@@ -35,4 +33,8 @@ local function createView(): ui.View
     return { build = build }
 end
 
-return { init = init, createView = createView }
+local function init(): ()
+    app.registerView { id = "controls", name = "Controls", create = createControls }
+end
+
+return { init = init }

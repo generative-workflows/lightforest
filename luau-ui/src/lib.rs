@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tree::{BuildId, ElementTree, Target};
 
+pub use icons::IconValue;
 pub use view::View;
 pub use vm::Views;
 
@@ -22,7 +23,7 @@ pub use vm::Views;
 pub fn library() -> Library {
     Library::new()
         .source("icons", include_str!("../luau/icons.luau"))
-        .source("ui", include_str!("../luau/ui.luau"))
+        .source("ui", include_str!("../luau/ui/init.luau"))
         .source(
             "ui/internal/types",
             include_str!("../luau/ui/internal/types.luau"),
@@ -48,9 +49,22 @@ pub struct ViewConnection {
     trees: UnboundedSender<ElementTree>,
 }
 
+impl ViewConnection {
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+}
+
 /// Forward to Views::dispatch on the originating VM in emission order.
 #[derive(Clone)]
 pub struct Event(EntityId, Action);
+
+impl Event {
+    /// Expire handles before running the mount's cleanup callback.
+    pub fn closed_view(&self) -> Option<EntityId> {
+        matches!(self.1, Action::Close).then_some(self.0)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Measurement {
@@ -60,6 +74,7 @@ enum Measurement {
 
 #[derive(Clone)]
 enum Action {
+    Rendered,
     Click(Target),
     Drag(Target, DragEvent),
     Wheel(Target, ScrollEvent),

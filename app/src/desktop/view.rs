@@ -42,7 +42,7 @@ impl Desktop {
         let [left, right] = [RegionId(1), RegionId(2)];
         let layout = Layout::split(left, Direction::Right, right);
         let regions = [left, right].map(|id| (id, cx.new(|_| Region::default())));
-        let extensions = cx.new(|_| Extensions::discover(theme));
+        let extensions = cx.new(|cx| Extensions::discover(theme, window.to_async(cx)));
         cx.observe(&extensions, |_, _, cx| cx.notify()).detach();
         cx.bind_keys([KeyBinding::new("ctrl-r", ReloadExtension, None)]);
         let space = Space::new(layout.clone(), window, cx);
@@ -301,10 +301,11 @@ async fn drawer_loads_into_focus_and_ctrl_r_replaces_only_that_view(cx: &mut gpu
     cx.executor().allow_parking();
     let (desktop, cx) = cx.add_window_view(Desktop::new);
     let root = tempdir().unwrap();
+    let window = cx.update(|window, cx| window.to_async(cx));
     let (focused, other) = desktop.update(cx, |desktop, cx| {
         desktop.navigation.sidebar.open();
         desktop.extensions.update(cx, |ext, cx| {
-            *ext = Extensions::new(desktop.theme, [("Workspace", root.path().into())]);
+            *ext = Extensions::new(desktop.theme, window, [("Workspace", root.path().into())]);
             cx.notify();
         });
         let focused = desktop.focused_region(cx).unwrap();
@@ -325,6 +326,13 @@ async fn drawer_loads_into_focus_and_ctrl_r_replaces_only_that_view(cx: &mut gpu
     .unwrap();
     click(cx, "scan-extensions");
     click(cx, "load-counter");
+    let extensions = cx.read(|cx| desktop.read(cx).extensions.clone());
+    cx.condition(&extensions, |state, _| {
+        state.entries().any(|(_, id, _)| state.is_loaded(id))
+    })
+    .await;
+    assert!(cx.read(|cx| focused.read(cx).view_id().is_none()));
+    click(cx, "open-counter");
     cx.condition(&focused, |region, _| region.view_id().is_some())
         .await;
     let original = cx.read(|cx| focused.read(cx).view_id().unwrap());

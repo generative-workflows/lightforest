@@ -1,3 +1,6 @@
+local app = require("@app/runtime")
+local icons = require("@app/icons")
+local time = require("@app/time")
 local ui = require("@app/ui")
 
 local frames, fps, headerWidth = 480, 24, 120
@@ -9,11 +12,12 @@ for i = 1, #peaks do
 end
 table.freeze(peaks)
 
-local function createView(): ui.View
+local function createTimeline(view: ui.ViewHandle): ui.View
     local visible: ui.Interval = { start = 0, span = 1 }
     local range: ui.PlaybackRange = { start = 24, finish = 456 }
     local frame, selected, active = 144, "opening", "Picture"
-    local seconds, playing, loop = true, false, false
+    local seconds, loop = true, false
+    local cancel: time.Cancel? = nil
     local muted: { [string]: boolean } = {}
     local keys: {ui.Key} = {
         { frame = 32, value = 0.25 }, { frame = 150, value = 0.85 },
@@ -32,7 +36,35 @@ local function createView(): ui.View
         ui.notify()
     end
 
+    local function pause(): ()
+        if cancel then cancel() end
+        cancel = nil
+    end
+
+    local function play(): ()
+        if frame < range.start or frame >= range.finish - 1 then frame = range.start end
+        local start, first = time.now(), frame
+        cancel = time.onFrame(function(now)
+            local nextFrame = first + math.floor((now - start) * fps)
+            if nextFrame >= range.finish then
+                if loop then
+                    nextFrame = range.start + (nextFrame - range.start) % (range.finish - range.start)
+                else
+                    frame = range.finish - 1
+                    pause()
+                    view:notify()
+                    return
+                end
+            end
+            if nextFrame ~= frame then
+                frame = nextFrame
+                view:notify()
+            end
+        end)
+    end
+
     local function seek(e: ui.ValueEvent): ()
+        pause()
         frame = math.round(e.value * frames)
         ui.notify()
     end
@@ -43,10 +75,14 @@ local function createView(): ui.View
         ui.notify()
     end
 
-    -- The transport demonstrates requests and manual stepping without a media clock.
     local function action(name: ui.PlaybackAction): ()
-        if name == "toggle" then playing = not playing
-        elseif name == "first" then frame = range.start
+        if name == "toggle" then
+            if cancel then pause() else play() end
+            ui.notify()
+            return
+        end
+        pause()
+        if name == "first" then frame = range.start
         elseif name == "last" then frame = range.finish - 1
         else
             local nextFrame = frame + (if name == "next" then 1 else -1)
@@ -112,7 +148,7 @@ local function createView(): ui.View
         }
         return ui.column({
             ui.row({
-                ui.playbackControls { id = "transport", playing = playing, onAction = action },
+                ui.playbackControls { id = "transport", playing = cancel ~= nil, onAction = action },
                 ui.timecode { id = "clock", frames = frames, frameRate = rate, value = frame / frames, onValueChange = seek },
                 ui.playbackMode { id = "mode", loop = loop, onChange = function(v) loop = v; ui.notify() end },
                 ui.rulerUnits { id = "units", seconds = seconds, onChange = function(v) seconds = v; ui.notify() end },
@@ -120,7 +156,7 @@ local function createView(): ui.View
             }, { id = "toolbar", overflowX = "scroll", height = 36, flex = "none" }),
             ui.playbackRange {
                 id = "range", frames = frames, range = range,
-                onRangeChange = function(e) range = e.range; ui.notify() end,
+                onRangeChange = function(e) pause(); range = e.range; ui.notify() end,
             },
             ui.row({
                 ui.button {
@@ -136,13 +172,20 @@ local function createView(): ui.View
             -- from converting a sideways pan into a vertical scroll.
             ui.column(tracks, { id = "tracks", width = "full", flex = 1, overflowX = "scroll", overflowY = "scroll" }),
             ui.row({ ui.label(selected, { width = headerWidth, flex = "none" }), fade(true), fade(false) }, { flex = "none" }),
-            ui.caption("Scroll the ruler to zoom · Alt-drag to pan or slip · Shift skips snapping · Manual playback demo"),
+            ui.caption("Scroll the ruler to zoom · Alt-drag to pan or slip · Shift skips snapping · 24 fps"),
         }, { width = "full", height = "full" })
     end
-    return { build = build }
+    return { build = build, dispose = pause }
 end
 
 local function init(): ()
+    app.registerView {
+        id = "timeline",
+        name = "Timeline",
+        description = "Arrange clips and play the selected range.",
+        icon = icons.tabler.play,
+        create = createTimeline,
+    }
 end
 
-return { init = init, createView = createView }
+return { init = init }

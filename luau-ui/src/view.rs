@@ -85,6 +85,7 @@ pub struct View {
     id: EntityId,
     theme: Theme,
     tree: Option<ElementTree>,
+    unacknowledged: bool,
     scrolls: HashMap<MountId, ScrollState>,
     drags: DragHandle,
     send: Box<dyn Fn(Event)>,
@@ -103,6 +104,7 @@ impl View {
             id: cx.entity_id(),
             theme,
             tree: None,
+            unacknowledged: false,
             scrolls: HashMap::new(),
             drags: DragHandle::new(cx),
             send: Box::new(on_event),
@@ -119,6 +121,7 @@ impl View {
                         }
                         view.reconcile_scrolls(&tree);
                         view.tree = Some(tree);
+                        view.unacknowledged = true;
                         cx.notify();
                     })
                     .ok();
@@ -184,7 +187,13 @@ impl Render for View {
         } else {
             content
         };
-        content.child(self.render_node(tree, tree.root, None, cx))
+        let content = content.child(self.render_node(tree, tree.root, None, cx));
+        // GPUI may render the same tree again for unrelated window updates.
+        if self.unacknowledged {
+            self.unacknowledged = false;
+            self.dispatch(Action::Rendered);
+        }
+        content
     }
 }
 

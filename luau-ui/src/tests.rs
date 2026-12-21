@@ -47,6 +47,11 @@ impl Mount {
         Ok(Self { id, trees })
     }
 
+    async fn rendered(&self, instance: &mut Instance, views: &mut Views) -> Result<()> {
+        views
+            .dispatch(instance, Event(self.id, Action::Rendered))
+            .await
+    }
     fn button(&mut self, expected: &str) -> Event {
         let tree = self.trees.try_recv().unwrap();
         let Node::Button { text } = &tree.nodes[tree.root] else {
@@ -94,8 +99,14 @@ fn views_share_the_vm_and_rebuild_independently() -> Result<()> {
         let other = right.button("2/0");
         views.dispatch(&mut instance, click.clone()).await?;
         views.dispatch(&mut instance, click).await?;
-        left.button("1/1");
+        assert!(left.trees.is_empty());
+        views
+            .dispatch(&mut instance, Event(left.id, Action::Rendered))
+            .await?;
         left.button("1/2");
+        views
+            .dispatch(&mut instance, Event(right.id, Action::Rendered))
+            .await?;
         assert!(left.trees.is_empty() && right.trees.is_empty());
         views
             .dispatch(&mut instance, Event(left.id, Action::Close))
@@ -129,6 +140,7 @@ fn stale_handles_are_rejected_and_failed_builds_can_recover() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let click = view.button("go");
         let error = views
             .dispatch(&mut instance, click.clone())
@@ -196,6 +208,7 @@ fn nested_containers_preserve_order_and_button_callbacks() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut mount = Mount::new(1, &mut instance, &mut views).await?;
+        mount.rendered(&mut instance, &mut views).await?;
         let tree = mount.trees.try_recv()?;
         let Node::Grid {
             columns: Columns::Fixed(2),
@@ -297,6 +310,7 @@ fn only_a_published_element_consumes_a_scroll_request() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut mount = Mount::new(1, &mut instance, &mut views).await?;
+        mount.rendered(&mut instance, &mut views).await?;
         let show = mount.button("show");
         let error = views
             .dispatch(&mut instance, show.clone())
@@ -304,6 +318,7 @@ fn only_a_published_element_consumes_a_scroll_request() -> Result<()> {
             .unwrap_err();
         assert!(error.to_string().contains("one element"));
         views.dispatch(&mut instance, show).await?;
+        mount.rendered(&mut instance, &mut views).await?;
         let tree = mount.trees.try_recv()?;
         assert!(matches!(
             tree.interactions[&tree.root].scroll,
@@ -403,9 +418,11 @@ fn queued_click_uses_latest_handler_after_reordering() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let first = view.trees.try_recv()?;
         let click = view.click(&first, 1);
         views.dispatch(&mut instance, click.clone()).await?;
+        view.rendered(&mut instance, &mut views).await?;
         views.dispatch(&mut instance, click).await?;
         let second = view.trees.try_recv()?;
         let third = view.trees.try_recv()?;
@@ -444,12 +461,15 @@ fn removing_then_reusing_a_key_never_revives_an_old_event() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let stale = view.button("remove");
         views.dispatch(&mut instance, stale.clone()).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let restore = view.button("restore");
         views.dispatch(&mut instance, stale.clone()).await?;
         assert!(view.trees.is_empty());
         views.dispatch(&mut instance, restore).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let fresh = view.button("remove");
         views.dispatch(&mut instance, stale).await?;
         assert!(view.trees.is_empty());
@@ -489,6 +509,7 @@ fn invalid_ids_and_failed_reconciliation_leave_previous_handlers_intact() -> Res
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let tree = view.trees.try_recv()?;
         let click = view.click(&tree, tree.root);
         let error = views
@@ -554,7 +575,7 @@ fn interactive_view<'a>(
     mpsc::UnboundedReceiver<Event>,
     Point<Pixels>,
 ) {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let (view, connection) = cx.update(|cx| {
         View::new(Default::default(), cx, move |event| {
             let _ = tx.send(event);
@@ -569,6 +590,9 @@ fn interactive_view<'a>(
         let size = window.viewport_size();
         point(size.width * 0.5, size.height * 0.5)
     });
+    let first = rx.try_recv().unwrap();
+    assert!(matches!(first.1, Action::Rendered));
+    block_on(views.dispatch(instance, first)).unwrap();
     (cx, rx, center)
 }
 
@@ -619,16 +643,10 @@ fn size_changes_reach_the_latest_listener_without_replaying_on_rebuild(cx: &mut 
     .unwrap();
     let mut views = Views::new();
     let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
-    let mut dispatch = |cx: &mut VisualTestContext, event| {
-        block_on(views.dispatch(&mut instance, event)).unwrap();
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-    };
-    dispatch(cx, rx.try_recv().unwrap());
+    flush_events(cx, &mut views, &mut instance, &mut rx);
     assert!(rx.is_empty());
     cx.simulate_click(center, Modifiers::default());
-    dispatch(cx, rx.try_recv().unwrap());
-    dispatch(cx, rx.try_recv().unwrap());
+    flush_events(cx, &mut views, &mut instance, &mut rx);
     assert!(rx.is_empty());
     let widths: Vec<u32> = instance.exports().get("widths").unwrap();
     assert_eq!(widths, [100, 120]);
@@ -672,16 +690,21 @@ fn reattaching_on_size_between_frames_reports_the_size_again(cx: &mut TestAppCon
     connection.trees.send(first).unwrap();
     let (_, cx) = cx.add_window_view(|_, _| Host(view));
     cx.run_until_parked();
+    block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
     let initial = rx.try_recv().unwrap();
     block_on(views.dispatch(&mut instance, initial.clone())).unwrap();
 
-    // The desktop can receive two trees before drawing the next frame.
+    // The second click arrives before GPUI consumes the tree without a listener.
     block_on(views.dispatch(&mut instance, click.clone())).unwrap();
     block_on(views.dispatch(&mut instance, click)).unwrap();
-    let _skipped = mount.trees.try_recv().unwrap();
-    let reattached = mount.trees.try_recv().unwrap();
-    connection.trees.send(reattached).unwrap();
-    cx.run_until_parked();
+    for _ in 0..2 {
+        connection
+            .trees
+            .send(mount.trees.try_recv().unwrap())
+            .unwrap();
+        cx.run_until_parked();
+        block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
+    }
 
     // A queued event from the earlier listener must not reach the new one.
     block_on(views.dispatch(&mut instance, initial)).unwrap();
@@ -937,6 +960,7 @@ fn pending_scroll_requests_follow_the_mount_across_undrawn_trees(cx: &mut TestAp
     let click = mount.click(&first, first.root);
     connection.trees.send(first).unwrap();
     for _ in 0..2 {
+        block_on(mount.rendered(&mut instance, &mut views)).unwrap();
         block_on(views.dispatch(&mut instance, click.clone())).unwrap();
         connection
             .trees
@@ -1400,6 +1424,10 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
         block_on(views.dispatch(&mut instance, event)).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
+        // Start and update are emitted together on crossing the threshold.
+        if phase != DragPhase::Start {
+            flush_events(cx, &mut views, &mut instance, &mut rx);
+        }
     };
     cx.simulate_mouse_down(center, left, keys);
     cx.simulate_mouse_move(outside, left, keys);
@@ -1414,6 +1442,7 @@ fn gestures_survive_rebuilds_and_clicks_respect_propagation(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape");
     drag(DragPhase::Cancel, cx);
     cx.simulate_mouse_up(center, left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
     assert!(rx.is_empty());
     cx.simulate_click(center, keys);
     assert!(matches!(rx.try_recv().unwrap().1, Action::Click(target) if target.key == "done"));
@@ -1466,6 +1495,7 @@ fn removing_a_drag_target_silently_consumes_the_press(cx: &mut TestAppContext) {
     assert_eq!(weak_key_count(&instance), 0);
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear(cx));
+    flush_events(cx, &mut views, &mut instance, &mut rx);
     assert!(rx.is_empty());
     cx.simulate_mouse_up(center, MouseButton::Left, keys);
     assert!(rx.is_empty());
@@ -1544,6 +1574,7 @@ fn weak_gesture_keys_live_until_release_cancellation_or_view_close(cx: &mut Test
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
+        flush_events(cx, &mut views, &mut instance, &mut rx);
         assert_eq!(weak_key_count(&instance), 1);
         if cancel {
             cx.simulate_keystrokes("escape");
@@ -1593,6 +1624,7 @@ fn text_primitives_build_without_ids_and_dispatch_keyed_clicks() -> Result<()> {
         )?;
         let mut views = Views::new();
         let mut view = Mount::new(1, &mut instance, &mut views).await?;
+        view.rendered(&mut instance, &mut views).await?;
         let tree = view.trees.try_recv()?;
         assert_eq!(tree.interactions.len(), 1);
         assert!(matches!(&tree.nodes[0], Node::Title(text) if text == "Session"));
@@ -1995,6 +2027,7 @@ fn dragging_the_readout_adjusts_the_labeled_knob(cx: &mut TestAppContext) {
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
+        flush_events(cx, &mut views, &mut instance, &mut rx);
         let entry: Table = log.get(index).unwrap();
         assert_eq!(entry.get::<String>(1).unwrap(), phase);
         assert!((entry.get::<f64>(2).unwrap() - expected).abs() < 0.001);
@@ -2053,6 +2086,7 @@ fn knob_and_slider_share_a_luau_value_through_rebuilds(cx: &mut TestAppContext) 
         block_on(views.dispatch(&mut instance, rx.try_recv().unwrap())).unwrap();
         cx.run_until_parked();
         cx.update(|w, cx| w.draw(cx).clear(cx));
+        flush_events(cx, &mut views, &mut instance, &mut rx);
         step += 1;
         let entry: Table = log.get(step).unwrap();
         assert_eq!(entry.get::<String>(1).unwrap(), id);
@@ -2834,20 +2868,120 @@ fn timeline_projects_frames_and_crops_source_peaks() -> Result<()> {
     Ok(())
 }
 
+// Supply a manual clock so the example can be exercised at exact timestamps.
+fn timeline_example() -> Instance {
+    let app = tempdir().unwrap();
+    fs::write(
+        app.path().join("init.luau"),
+        r#"
+            require("@app/example").init()
+            local create = require("@app/runtime").timeline
+            local time = require("@app/time")
+            local dirty = false
+            return {
+                createView = function()
+                    return create({notify = function() dirty = true end})
+                end,
+                tick = function(now)
+                    dirty = false
+                    if time.callback then time.callback(now) end
+                    return dirty, time.callback ~= nil
+                end,
+            }
+        "#,
+    )
+    .unwrap();
+    Runtime::builder()
+        .library(
+            "app",
+            library()
+                .source(
+                    "time",
+                    r#"
+                    local time = {}
+                    function time.now() return 10 end
+                    function time.onFrame(callback)
+                        time.callback = callback
+                        return function() time.callback = nil end
+                    end
+                    return time
+                "#,
+                )
+                .source(
+                    "runtime",
+                    r#"
+                    local app = {}
+                    function app.registerView(spec) app[spec.id] = spec.create end
+                    return app
+                "#,
+                )
+                .source(
+                    "example",
+                    include_str!("../../.lightforest/extensions/04-timeline/app/init.luau"),
+                ),
+        )
+        .build()
+        .unwrap()
+        .load_module(app.path())
+        .unwrap()
+        .instantiate(InstanceConfig::new())
+        .unwrap()
+}
+
+#[test]
+fn timeline_playback_uses_elapsed_time_and_stops_on_close() -> Result<()> {
+    block_on(async {
+        let mut instance = timeline_example();
+        let mut views = Views::new();
+        let mut mount = Mount::new(1, &mut instance, &mut views).await?;
+        let tree = mount.trees.try_recv()?;
+        mount.rendered(&mut instance, &mut views).await?;
+        let play = tree
+            .interactions
+            .iter()
+            .find(|(_, item)| item.target.key == "transport/toggle")
+            .unwrap()
+            .0;
+        views
+            .dispatch(&mut instance, mount.click(&tree, *play))
+            .await?;
+        mount.trees.try_recv()?;
+        mount.rendered(&mut instance, &mut views).await?;
+        let tick = instance
+            .exports()
+            .get::<lightforest_runtime::mlua::Function>("tick")?;
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick.clone(), 10.01).await?,
+            (false, true)
+        );
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick.clone(), 10.5).await?,
+            (true, true)
+        );
+        views.notify(&mut instance, mount.id).await?;
+        let updated = mount.trees.try_recv()?;
+        assert!(
+            updated
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Node::TimeReadout(text) if text == "00:00:06:12"))
+        );
+        views
+            .dispatch(&mut instance, Event(mount.id, Action::Close))
+            .await?;
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick, 11.0).await?,
+            (false, false)
+        );
+        Ok(())
+    })
+}
+
 #[gpui::test]
 fn timeline_example_keeps_the_ruler_and_tracks_aligned_and_views_independent(
     cx: &mut TestAppContext,
 ) {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.lightforest/extensions/04-timeline/app");
-    let mut instance = Runtime::builder()
-        .library("app", library())
-        .build()
-        .unwrap()
-        .load_module(app)
-        .unwrap()
-        .instantiate(InstanceConfig::new())
-        .unwrap();
+    let mut instance = timeline_example();
     let mut views = Views::new();
     let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
     flush_events(cx, &mut views, &mut instance, &mut rx);
@@ -2908,6 +3042,7 @@ fn timeline_example_keeps_the_ruler_and_tracks_aligned_and_views_independent(
             .find(|(_, i)| i.target.key == key)
             .unwrap()
             .0;
+        block_on(second.rendered(&mut instance, &mut views)).unwrap();
         block_on(views.dispatch(&mut instance, second.click(tree, *index))).unwrap();
         second.trees.try_recv().unwrap()
     };
@@ -2943,4 +3078,41 @@ fn timeline_example_keeps_the_ruler_and_tracks_aligned_and_views_independent(
             .iter()
             .any(|n| matches!(n, Node::TimeReadout(text) if text == "145"))
     );
+}
+
+#[test]
+fn targeted_notifications_and_disposal_follow_the_mount() -> Result<()> {
+    block_on(async {
+        let mut instance = instantiate(
+            r#"
+            local ui = require("@test/ui")
+            local closed = {}
+            return {closed = closed, createView = function()
+                return {
+                    build = function() return ui.text("open") end,
+                    dispose = function() table.insert(closed, true) end,
+                }
+            end}
+        "#,
+        )?;
+        let mut views = Views::new();
+        let mut left = Mount::new(1, &mut instance, &mut views).await?;
+        let mut right = Mount::new(2, &mut instance, &mut views).await?;
+        for mount in [&mut left, &mut right] {
+            mount.trees.try_recv()?;
+            mount.rendered(&mut instance, &mut views).await?;
+        }
+        views.notify(&mut instance, left.id).await?;
+        left.trees.try_recv()?;
+        assert!(right.trees.is_empty());
+        for _ in 0..2 {
+            views
+                .dispatch(&mut instance, Event(left.id, Action::Close))
+                .await?;
+            views.notify(&mut instance, left.id).await?;
+        }
+        assert_eq!(instance.exports().get::<Vec<bool>>("closed")?, [true]);
+        assert!(right.trees.is_empty());
+        Ok(())
+    })
 }

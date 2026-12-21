@@ -11,17 +11,19 @@ and resize it. Drag its grip to move it. Escape cancels a drag.
 ## Try an extension
 
 Run `cargo run` from this repository's root. Open **Extensions** in the left
-rail and choose **Load** on Counter. The app opens in the focused region.
-Focus the other region to load Controls or Signals alongside it.
-Loading another app into an occupied region replaces its current app after
-the new view builds successfully.
+rail and choose **Load** on Counter. Choose **Open** beside the Counter view,
+then focus the other region and open Summary. Click the counter to update
+both views. You can also open two independent counters.
+
+**Close** clears the focused view and keeps the app running. Opening a new
+view replaces the focused view once its first build succeeds. **Unload**
+stops the app and clears all of its views.
 
 Edit `.lightforest/extensions/01-counter/app/init.luau` and choose **Reload**
 or press **Ctrl+R** with that region focused. Lightforest rereads the manifest
-and starts a fresh instance. The old view stays interactive until the new
-instance initializes and builds its first view. If either step fails, the
-drawer displays the error and the old view keeps running. **Unload** stops
-the instance and clears the region.
+and starts a fresh instance. It reopens every mounted view by ID. If any
+view is missing or fails to build, the drawer displays the error and the
+old instance keeps all its views.
 
 ## Add an extension
 
@@ -48,6 +50,74 @@ Lightforest scans immediate children at startup and when you choose **Scan**.
 Scanning never executes code. If you remove a running extension's directory,
 you can still use its current view until you unload or replace it.
 
+## Register views
+
+Export `init()` from `app/init.luau`. Register zero or more factories during
+initialization. Each ID must be unique within the app. The drawer lists
+views in registration order. The description and icon are optional.
+
+```luau
+local app = require("@app/runtime")
+local icons = require("@app/icons")
+local time = require("@app/time")
+local ui = require("@app/ui")
+
+local function createClock(view: ui.ViewHandle): ui.View
+    local start = time.now()
+    local elapsed = 0
+    local stop = time.onFrame(function(now)
+        local seconds = math.floor(now - start)
+        if seconds ~= elapsed then
+            elapsed = seconds
+            view:notify()
+        end
+    end)
+    return {
+        build = function() return ui.label(tostring(elapsed)) end,
+        dispose = stop,
+    }
+end
+
+local function init(): ()
+    app.registerView {
+        id = "clock",
+        name = "Clock",
+        description = "Seconds since opening this view",
+        icon = icons.tabler.play,
+        create = createClock,
+    }
+end
+
+return { init = init }
+```
+
+Each opening calls the factory with a fresh handle. Keep shared state at
+module scope and per-view state inside the factory.
+
+| Call | Views that rebuild |
+| --- | --- |
+| `ui.notify()` | The mount handling the current UI event |
+| `view:notify()` | One mount, from any callback. A closed handle does nothing |
+| `registration:notify()` | All open mounts of the view returned by `app.registerView` |
+
+The worker processes callbacks serially. If GPUI still has a tree to render,
+further notifications for that mount produce one rebuild with the latest state
+after GPUI consumes the tree. Other mounts can continue independently.
+
+## Schedule work
+
+`time.now()` returns fractional seconds from a monotonic clock starting at
+app startup. `time.after(seconds, callback)` runs once after at least that
+delay, even with no views open. `time.onFrame(callback)` subscribes to GPUI
+frames and receives timestamps on the same clock. All callbacks for a frame
+share its timestamp. A busy worker skips missed frames.
+
+Both functions return a cancellation function. Calling it repeatedly or
+from the callback itself is safe. Subscriptions belong to the app. Use a
+view's optional `dispose` callback to cancel work on close or a failed first
+build. Unloading or replacing the entire app stops the VM and all of its work
+without waiting for individual cleanup callbacks.
+
 ## Workspace
 
 - `app/` owns the GPUI main thread, regions, extension registries, and activation.
@@ -57,14 +127,11 @@ you can still use its current view until you unload or replace it.
 - `luau-ui/` owns the typed Luau wrappers, VM-local callbacks, transferable
   trees, and GPUI views. It can be registered independently of the app.
 
-A Luau app imports `@app/ui` and `@app/icons` as needed and exports `init()`
-and `createView()`. Each view has a `build()`
-function returning a fresh tree. Use `ui.column(children)` or
+Each view has a `build()` function returning a fresh tree. Use `ui.column(children)` or
 `ui.grid { columns = 2, children = children }` to arrange text and buttons.
 Children are a dense array of elements from the current build. Each element
-can appear once in a tree, up to 256 levels deep including the root. Call `ui.notify()`
-in a click callback to rebuild that view after the callback returns. The
-worker processes events serially. Filesystem, network, and process access
+can appear once in a tree, up to 256 levels deep including the root.
+Filesystem, network, and process access
 remain disabled by default.
 
 Run `cargo test --workspace` for the Rust and embedded Luau tests.

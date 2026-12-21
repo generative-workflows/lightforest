@@ -147,6 +147,7 @@ impl Build {
         }
         if live.connection.trees.send(tree).is_ok() {
             live.mounts = mounts;
+            live.render = RenderState::InFlight;
             for mut handle in pending {
                 handle.pending = None;
             }
@@ -818,10 +819,30 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     Ok(ui)
 }
 
+enum RenderState {
+    Idle,
+    InFlight,
+    InFlightDirty,
+}
+
 struct LiveView {
+    render: RenderState,
+    dispose: Option<Function>,
     view: Table,
     connection: ViewConnection,
     mounts: Mounts,
+}
+
+impl LiveView {
+    async fn dispose(self, instance: &mut Instance) -> Result<()> {
+        if let Some(dispose) = self.dispose {
+            instance
+                .call::<()>(dispose, ())
+                .await
+                .context("disposing view")?;
+        }
+        Ok(())
+    }
 }
 
 /// One collection per instance. Drive attach and dispatch serially on its worker.
@@ -843,12 +864,27 @@ impl Views {
         connection: ViewConnection,
     ) -> Result<()> {
         let mut live = LiveView {
+            render: RenderState::Idle,
+            dispose: view.raw_get("dispose")?,
             view,
             connection,
             mounts: Mounts::default(),
         };
-        rebuild(instance, &mut live, &mut self.build_id).await?;
+        if let Err(error) = rebuild(instance, &mut live, &mut self.build_id).await {
+            if let Err(cleanup) = live.dispose(instance).await {
+                return Err(error.context(format!("cleanup also failed: {cleanup:#}")));
+            }
+            return Err(error);
+        }
         self.live.insert(live.connection.id, live);
+        Ok(())
+    }
+
+    /// Request a rebuild of one mount. Closed mounts ignore late notifications.
+    pub async fn notify(&mut self, instance: &mut Instance, id: EntityId) -> Result<()> {
+        if let Some(live) = self.live.get_mut(&id) {
+            rebuild(instance, live, &mut self.build_id).await?;
+        }
         Ok(())
     }
 
@@ -861,8 +897,17 @@ impl Views {
             return Ok(());
         };
         let (state, ()) = match action {
+            Action::Rendered => {
+                let previous = std::mem::replace(&mut live.render, RenderState::Idle);
+                if matches!(previous, RenderState::InFlightDirty) {
+                    rebuild(instance, live, &mut self.build_id).await?;
+                }
+                return Ok(());
+            }
             Action::Close => {
-                self.live.remove(&id);
+                if let Some(live) = self.live.remove(&id) {
+                    live.dispose(instance).await?;
+                }
                 return Ok(());
             }
             Action::Click(target) => {
@@ -915,6 +960,12 @@ impl Views {
 }
 
 async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId) -> Result<()> {
+    // Only an idle view may publish. All changes during a pending render
+    // collapse into one build of the latest state when GPUI consumes it.
+    if !matches!(live.render, RenderState::Idle) {
+        live.render = RenderState::InFlightDirty;
+        return Ok(());
+    }
     id.0 = id.0.checked_add(1).context("UI build IDs exhausted")?;
     let build = Build {
         id: *id,
