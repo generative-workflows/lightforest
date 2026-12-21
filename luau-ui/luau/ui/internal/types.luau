@@ -64,10 +64,12 @@ type InteractionsFor<Id> = {
 export type Length = number | "full"
 export type Flex = number | "auto" | "none"
 export type Overflow = "visible" | "clip" | "hidden" | "scroll"
-export type Layout = {
+type Dimensions = {
     read width: Length?,
     read height: Length?,
     read flex: Flex?,
+}
+export type Layout = Dimensions & {
     read overflowX: Overflow?,
     read overflowY: Overflow?,
 }
@@ -111,5 +113,65 @@ export type ValueProps = Layout & {
 export type KnobProps = ValueProps & { diameter: number? }
 export type LabeledKnobProps = ValueProps & DialText
 export type SliderProps = ValueProps & { readout: string? }
+
+export type NavigationItemProps = Interactions & { text: string, selected: boolean }
+export type NavigationSectionProps = Dimensions & { title: string, children: {Element} }
+export type DisclosureProps = Dimensions & {
+    id: string,
+    title: string,
+    expanded: boolean,
+    onToggle: (expanded: boolean) -> (),
+    children: () -> {Element},
+    actions: Element?,
+}
+export type Tab = { id: string, text: string }
+export type TabsProps = Dimensions & {
+    id: string,
+    items: {Tab},
+    selected: string,
+    onSelect: (id: string) -> (),
+    actions: Element?,
+    scrollHandle: ScrollHandle?,
+}
+
+export type Axis = "vertical" | "horizontal"
+export type ScrollbarProps = Dimensions & {
+    id: string,
+    scrollHandle: ScrollHandle,
+    children: {Element},
+    axis: Axis?,
+}
+export type NavigationFooterProps = Dimensions & {
+    id: string,
+    scrollHandle: ScrollHandle,
+    children: {Element},
+    footer: Element,
+    footerHeight: number,
+    onHeightChange: (event: ValueEvent) -> (),
+}
+
+export type Interval = { read start: number, read span: number }
+export type IntervalEvent = {
+    id: string,
+    phase: "start" | "update" | "end" | "cancel",
+    interval: Interval,
+}
+export type SignalProps = Layout & {
+    id: string,
+    interval: Interval?,
+    onIntervalChange: ((event: IntervalEvent) -> ())?,
+}
+export type ScopeProps = SignalProps & { samples: {number} }
+export type Channel = { values: {number}, color: number }
+export type SpectrumProps = SignalProps & {
+    channels: {Channel},
+    formatFrequency: ((fraction: number) -> string)?,
+}
+type Seek = {
+    value: number,
+    onValueChange: (event: ValueEvent) -> (),
+}
+export type PlayheadProps = Layout & Seek & { id: string }
+export type WaveformProps = SignalProps & Seek & { peaks: {number} }
 
 return table.freeze({})

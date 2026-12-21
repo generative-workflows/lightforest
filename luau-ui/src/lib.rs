@@ -32,6 +32,8 @@ pub fn library() -> Library {
             include_str!("../luau/ui/internal/value.luau"),
         )
         .source("ui/knob", include_str!("../luau/ui/knob.luau"))
+        .source("ui/scrollbar", include_str!("../luau/ui/scrollbar.luau"))
+        .source("ui/signal", include_str!("../luau/ui/signal.luau"))
         .source("ui/slider", include_str!("../luau/ui/slider.luau"))
         .native("icons", icons::bindings)
         .native("ui", vm::bindings)

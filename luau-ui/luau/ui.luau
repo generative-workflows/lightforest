@@ -1,6 +1,8 @@
 local types = require("./ui/internal/types")
 local knob = require("./ui/knob")
 local slider = require("./ui/slider")
+local scrolling = require("./ui/scrollbar")
+local signal = require("./ui/signal")
 
 export type Element = types.Element
 export type View = { build: () -> Element }
@@ -121,6 +123,24 @@ export type SliderProps = types.SliderProps
 export type ButtonProps = Interactions & { text: string }
 export type GridProps = types.GridProps
 
+export type NavigationItemProps = types.NavigationItemProps
+export type NavigationSectionProps = types.NavigationSectionProps
+export type DisclosureProps = types.DisclosureProps
+export type Tab = types.Tab
+export type TabsProps = types.TabsProps
+export type ScrollbarProps = types.ScrollbarProps
+export type NavigationFooterProps = types.NavigationFooterProps
+export type Interval = types.Interval
+export type IntervalEvent = types.IntervalEvent
+export type ScopeProps = types.ScopeProps
+export type Channel = types.Channel
+export type SpectrumProps = types.SpectrumProps
+export type PlayheadProps = types.PlayheadProps
+export type WaveformProps = types.WaveformProps
+
+type SpectrumLayer = { samples: signal.Samples, color: number }
+type Header = (string, boolean, Props) -> Element
+
 type Native = {
     row: ({Element}, Props?) -> Element,
     column: ({Element}, Props?) -> Element,
@@ -130,7 +150,22 @@ type Native = {
     text: (string, Props?) -> Element,
     title: (string, Props?) -> Element,
     label: (string, Props?) -> Element,
+    axisLabel: (string) -> Element,
     caption: (string, Props?) -> Element,
+    navigationHeading: (string) -> Element,
+    navigationItem: Header,
+    branchHeader: Header,
+    groupHeader: Header,
+    controlTab: Header,
+    choiceTab: Header,
+    controlStrip: () -> Element,
+    footerGrip: (Props) -> Element,
+    footerPanel: ({Element}, Props?) -> Element,
+    scrollThumb: (types.Axis, boolean, Props) -> Element,
+    scopeTrace: (signal.Samples, Props) -> Element,
+    spectrumBars: ({SpectrumLayer}, Props) -> Element,
+    waveformBars: (signal.Samples, number, Props) -> Element,
+    seekTrack: (ProgressProps) -> Element,
     navigationMessage: (string, Props?) -> Element,
     navigationStatus: (string, Props?) -> Element,
     sigil: (number, Props?) -> Element,
@@ -334,6 +369,179 @@ end
 --[[ Requests one rebuild when the current view callback returns. ]]
 function ui.notify(): ()
     native.notify()
+end
+
+--[[ Shows a selectable navigation row. Keep selected in the view and update it from onClick. ]]
+function ui.navigationItem(props: NavigationItemProps): Element
+    return native.navigationItem(props.text, props.selected, props)
+end
+
+--[[ Groups rows beneath a muted heading. Place sections inside a bounded scrolling column. ]]
+function ui.navigationSection(props: NavigationSectionProps): Element
+    return ui.column({
+        native.navigationHeading(props.title),
+        ui.column(props.children, { flex = "none" }),
+    }, { width = props.width or "full", height = props.height, flex = props.flex or "none" })
+end
+
+local function disclosure(header: Header, indent: number, props: DisclosureProps): Element
+    local expanded, toggle = props.expanded, props.onToggle
+    assert(type(toggle) == "function", "expected an onToggle function")
+    local head = header(props.title, expanded, {
+        id = props.id,
+        flex = 1,
+        onClick = function() toggle(not expanded) end,
+    })
+    local line = { head }
+    if props.actions then table.insert(line, props.actions) end
+    local rows = { ui.row(line, { flex = "none" }) }
+    if expanded then
+        local children = props.children()
+        if indent > 0 then
+            local space = ui.column({}, { width = indent, flex = "none" })
+            table.insert(rows, ui.row({ space, ui.column(children, { flex = 1 }) }, { flex = "none" }))
+        else
+            table.move(children, 1, #children, #rows + 1, rows)
+        end
+    end
+    return ui.column(rows, { width = props.width or "full", height = props.height, flex = props.flex or "none" })
+end
+
+--[[ Builds indented children only when expanded. Trailing actions stay outside the toggle target. ]]
+function ui.chevronBranch(props: DisclosureProps): Element
+    return disclosure(native.branchHeader, 16, props)
+end
+
+--[[ Groups controls under a disclosure button. Keep their values in the view while collapsed. ]]
+function ui.controlGroup(props: DisclosureProps): Element
+    return disclosure(native.groupHeader, 0, props)
+end
+
+local function tabs(tab: Header, props: TabsProps, gap: number): Element
+    local items = {}
+    local select = props.onSelect
+    assert(type(select) == "function", "expected an onSelect function")
+    for _, item in props.items do
+        if gap > 0 and #items > 0 then table.insert(items, ui.column({}, { width = gap, flex = "none" })) end
+        local key = item.id
+        table.insert(items, tab(item.text, key == props.selected, {
+            id = props.id .. "/tab/" .. key, height = "full",
+            flex = if props.scrollHandle then "none" else nil,
+            onClick = function() select(key) end,
+        }))
+    end
+    local row = { ui.row(items, {
+        id = props.id, scrollHandle = props.scrollHandle,
+        height = "full", flex = 1, overflowX = "scroll", overflowY = "hidden",
+    }) }
+    if props.actions then table.insert(row, props.actions) end
+    return ui.row(row, { width = "full", height = "full" })
+end
+
+--[[ Scroll compact outlined settings tabs horizontally. Optional trailing actions stay fixed. ]]
+function ui.controlTabs(props: TabsProps): Element
+    return ui.stack({
+        native.controlStrip(),
+        ui.positioned(tabs(native.controlTab, props, 0), { left = 0, top = 0, right = 0, bottom = 0 }),
+    }, { width = props.width or "full", height = props.height or 28, flex = props.flex or "none" })
+end
+
+--[[ Underline the selected choice. Supply a scrollHandle to scroll instead of shrinking tabs. ]]
+function ui.choiceTabs(props: TabsProps): Element
+    return ui.column({ tabs(native.choiceTab, props, 1) }, {
+        width = props.width or "full", height = props.height or 28, flex = props.flex or "none",
+    })
+end
+
+--[[
+    Scroll children vertically or horizontally with a draggable thumb. Keep a separate
+    ui.scrollHandle() per scrollbar across builds. The default axis is vertical.
+]]
+function ui.scrollbar(props: ScrollbarProps): Element
+    return scrolling.bar(native, props)
+end
+
+--[[
+    Scroll a list above a resizable preview. Store event.value as footerHeight in pixels.
+    The preview occupies at most 70% of the panel. Escape restores the requested height.
+]]
+function ui.navigationFooter(props: NavigationFooterProps): Element
+    return scrolling.footer(native, props)
+end
+
+--[[ Draws a seek line and tick at a normalized position. ]]
+function ui.seekTrack(props: ProgressProps): Element
+    return native.seekTrack(props)
+end
+
+--[[
+    Press or drag to seek to an absolute fraction in 0–1. Escape restores the position
+    before the press. Apply event.value and call ui.notify() to update the track.
+]]
+function ui.mediaPlayhead(props: PlayheadProps): Element
+    local listeners = signal.controls(props, signal.interval(nil), nil, props)
+    return ui.seekTrack({
+        id = props.id, value = props.value, width = props.width, height = props.height, flex = props.flex,
+        overflowX = props.overflowX, overflowY = props.overflowY,
+        onBounds = listeners.onBounds, onDrag = listeners.onDrag, dragStart = "immediate",
+    })
+end
+
+--[[
+    Draw a signed trace from samples in -1–1. To enable pointer-centered wheel zoom
+    and horizontal drag panning, store event.interval in onIntervalChange, pass it back
+    as interval, and call ui.notify(). The interval starts at { start = 0, span = 1 }.
+    Enabling zoom consumes wheel events, including at the 1x and 64x limits.
+]]
+function ui.scope(props: ScopeProps): Element
+    local view = signal.interval(props.interval)
+    return native.scopeTrace(signal.samples(props.samples, view, true), signal.controls(props, view, props.onIntervalChange, nil))
+end
+
+--[[
+    Overlay channels in order, each with normalized values and a 24-bit RGB color.
+    Uses the same interval as ui.scope. Supply formatFrequency to label the visible
+    range using fractions of the full frequency domain.
+]]
+function ui.spectrum(props: SpectrumProps): Element
+    local view = signal.interval(props.interval)
+    local channels: {SpectrumLayer} = {}
+    for _, channel in props.channels do
+        table.insert(channels, { samples = signal.samples(channel.values, view, false), color = channel.color })
+    end
+    local format = props.formatFrequency
+    local plot: Layout & { id: string } = if format then { id = props.id, flex = 1, height = "full" } else props
+    local bars = native.spectrumBars(channels, signal.controls(plot, view, props.onIntervalChange, nil))
+    if not format then return bars end
+
+    local function spacer(): Element
+        return ui.column({}, { flex = 1 })
+    end
+    local axis = ui.column({
+        native.axisLabel("1.0"), spacer(), native.axisLabel("0.5"), spacer(), native.axisLabel("0.0"),
+    }, { width = 44.8, height = "full", flex = "none" })
+    return ui.column({
+        ui.row({ axis, bars }, { flex = 1 }),
+        ui.row({
+            ui.column({}, { width = 44.8, flex = "none" }),
+            native.axisLabel(format(view.start)), spacer(),
+            native.axisLabel(format(view.start + view.span / 2)), spacer(),
+            native.axisLabel(format(view.start + view.span)),
+        }, { flex = "none" }),
+    }, {
+        width = props.width or "full", height = props.height or "full", flex = props.flex,
+        overflowX = props.overflowX, overflowY = props.overflowY, id = props.id .. "/axes",
+    })
+end
+
+--[[
+    Draw normalized peak magnitudes and a playhead. Drag to seek in the full recording.
+    Supply onIntervalChange for wheel zoom and Alt-drag panning as in ui.scope.
+]]
+function ui.waveform(props: WaveformProps): Element
+    local view = signal.interval(props.interval)
+    return native.waveformBars(signal.samples(props.peaks, view, false), math.clamp(props.value, 0, 1),
+        signal.controls(props, view, props.onIntervalChange, props))
 end
 
 return table.freeze(ui)

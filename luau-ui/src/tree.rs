@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use gpui::{DefiniteLength, Edges, ElementId, Overflow, Pixels, Point, SharedString};
-use lightforest_ui::components::MediaStatus;
+use gpui::{Axis, DefiniteLength, Edges, ElementId, Overflow, Pixels, Point, Rgba, SharedString};
+use lightforest_ui::components::{MediaStatus, PlotSamples};
 use lightforest_ui::gestures::drag::DragStart;
 use lightforest_ui::layout::Columns;
 
@@ -109,6 +109,20 @@ pub enum Node {
     Title(String),
     Label(String),
     Caption(String),
+    AxisLabel(String),
+    NavigationHeading(String),
+    NavigationItem(String, bool),
+    BranchHeader(String, bool),
+    GroupHeader(String, bool),
+    FooterGrip,
+    FooterPanel(Vec<usize>),
+    ControlStrip,
+    ControlTab(String, bool),
+    ChoiceTab(String, bool),
+    ScrollThumb {
+        axis: Axis,
+        dragging: bool,
+    },
     NavigationMessage(String),
     NavigationStatus(String),
     Sigil(f32),
@@ -125,6 +139,13 @@ pub enum Node {
     Progress(f32),
     Sparkbars(Arc<[f32]>),
     Sparkline(Arc<[f32]>),
+    Scope(PlotSamples<Arc<[f32]>>),
+    Spectrum(Vec<(PlotSamples<Arc<[f32]>>, Rgba)>),
+    Waveform {
+        peaks: PlotSamples<Arc<[f32]>>,
+        playhead: f32,
+    },
+    SeekTrack(f32),
     LevelMeter {
         value: f32,
         peak: Option<f32>,
@@ -174,9 +195,10 @@ fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) 
     *visited = true;
     let visit = |child| validate_node(nodes, child, seen, depth + 1);
     match &nodes[index] {
-        Node::Row(children) | Node::Column(children) | Node::Grid { children, .. } => {
-            children.iter().copied().try_for_each(visit)
-        }
+        Node::Row(children)
+        | Node::Column(children)
+        | Node::FooterPanel(children)
+        | Node::Grid { children, .. } => children.iter().copied().try_for_each(visit),
         Node::Stack(layers) => layers.iter().map(|layer| layer.child).try_for_each(visit),
         _ => Ok(()),
     }

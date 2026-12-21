@@ -7,9 +7,11 @@ use gpui::{
     px, rgb,
 };
 use lightforest_ui::components::{
-    caption, dial, elapsed_time, label, labeled_dial, level_meter, media_placeholder,
-    navigation_message, navigation_status, progress, rule, sigil, slider_track, sparkbars,
-    sparkline, title,
+    axis_label, branch_header, caption, choice_tab, control_strip, control_tab, dial, elapsed_time,
+    footer_grip, footer_panel, group_header, label, labeled_dial, level_meter, media_placeholder,
+    navigation_heading, navigation_item, navigation_message, navigation_status, progress, rule,
+    scope, scroll_thumb, seek_track, sigil, slider_track, sparkbars, sparkline, spectrum, title,
+    waveform,
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
 use lightforest_ui::icons::icon;
@@ -215,7 +217,24 @@ impl View {
             Node::Text(text) => div().child(text.clone()),
             Node::Title(text) => title(&self.theme, text.clone()),
             Node::Label(text) => label(&self.theme, text.clone()),
+            Node::AxisLabel(text) => axis_label(&self.theme, text.clone()),
             Node::Caption(text) => caption(&self.theme, text.clone()),
+            Node::NavigationHeading(text) => navigation_heading(&self.theme, text.clone()),
+            Node::NavigationItem(text, selected) => {
+                navigation_item(&self.theme, text.clone(), *selected)
+            }
+            Node::BranchHeader(text, expanded) => {
+                branch_header(&self.theme, text.clone(), *expanded)
+            }
+            Node::GroupHeader(text, expanded) => group_header(&self.theme, text.clone(), *expanded),
+            Node::FooterGrip => footer_grip(),
+            Node::FooterPanel(children) => {
+                footer_panel().children(children.iter().map(render_child))
+            }
+            Node::ControlStrip => control_strip(&self.theme),
+            Node::ControlTab(text, active) => control_tab(&self.theme, text.clone(), *active),
+            Node::ChoiceTab(text, active) => choice_tab(&self.theme, text.clone(), *active),
+            Node::ScrollThumb { axis, dragging } => scroll_thumb(&self.theme, *axis, *dragging),
             Node::NavigationMessage(text) => navigation_message(&self.theme, text.clone()),
             Node::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
             Node::Sigil(size) => sigil(&self.theme, px(*size)),
@@ -233,6 +252,10 @@ impl View {
             Node::Progress(value) => progress(&self.theme, *value),
             Node::Sparkbars(samples) => sparkbars(&self.theme, samples.clone()),
             Node::Sparkline(samples) => sparkline(&self.theme, samples.clone()),
+            Node::Scope(samples) => scope(&self.theme, samples.clone()),
+            Node::Spectrum(channels) => spectrum(&self.theme, channels.clone()),
+            Node::Waveform { peaks, playhead } => waveform(peaks.clone(), *playhead),
+            Node::SeekTrack(value) => seek_track(&self.theme, *value),
             Node::LevelMeter {
                 value,
                 peak,
@@ -266,7 +289,16 @@ impl View {
         let Some(props) = interactions else {
             return element.into_any_element();
         };
-        let element = element.id(props.target.element_id());
+        let element = element.id(props.target.element_id()).when(
+            matches!(
+                tree.nodes[index],
+                Node::NavigationItem(..)
+                    | Node::GroupHeader(..)
+                    | Node::BranchHeader(..)
+                    | Node::ChoiceTab(..)
+            ),
+            |el| el.active(|style| style.bg(self.theme.control.blend(self.theme.pressed))),
+        );
         self.attach_interactions(element, props, cx)
     }
 

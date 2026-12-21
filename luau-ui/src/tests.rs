@@ -2090,3 +2090,409 @@ fn knob_and_slider_share_a_luau_value_through_rebuilds(cx: &mut TestAppContext) 
     cx.simulate_mouse_up(slider, left, keys);
     assert!(rx.is_empty());
 }
+
+#[gpui::test]
+fn scrollbar_tracks_native_wheel_drags_and_escape(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local positions = {}
+        return {positions = positions, createView = function()
+            local scroll = ui.scrollHandle()
+            return {build = function()
+                local rows = ui.column({}, {
+                    id = "items", height = 500, flex = "none",
+                    onBounds = function(e) table.insert(positions, e.bounds.y) end,
+                })
+                return ui.scrollbar {
+                    id = "list", width = 240, height = 200, children = {rows}, scrollHandle = scroll,
+                }
+            end}
+        end}
+    "#).unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_event(ScrollEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-50.))),
+        ..Default::default()
+    });
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let thumb = center + point(px(115.), px(-65.));
+    let keys = Modifiers::default();
+    cx.simulate_mouse_down(thumb, MouseButton::Left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    for dy in [40., 180.] {
+        cx.simulate_mouse_move(thumb + point(px(0.), px(dy)), MouseButton::Left, keys);
+        flush_events(cx, &mut views, &mut instance, &mut rx);
+    }
+    cx.simulate_keystrokes("escape");
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let positions: Vec<f32> = instance.exports().get("positions").unwrap();
+    let top = f32::from(center.y) - 100.;
+    assert_eq!(
+        positions,
+        [top, top - 50., top - 150., top - 300., top - 50.]
+    );
+}
+
+#[gpui::test]
+fn horizontal_scrollbar_seeks_and_follows_a_handle_request(cx: &mut TestAppContext) {
+    let mut instance = instantiate(
+        r#"
+        local ui = require("@test/ui")
+        local positions = {}
+        return {positions = positions, createView = function()
+            local scroll = ui.scrollHandle()
+            return {build = function()
+                local strip = ui.row({}, {
+                    id = "strip", width = 400, height = 60, flex = "none",
+                    onBounds = function(e) table.insert(positions, e.bounds.x) end,
+                    onClick = function() scroll:scrollTo({x = 0, y = 0}); ui.notify() end,
+                })
+                return ui.scrollbar {
+                    id = "list", width = 200, height = 80, children = {strip},
+                    scrollHandle = scroll, axis = "horizontal",
+                }
+            end}
+        end}
+    "#,
+    )
+    .unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_click(center + point(px(60.), px(35.)), Modifiers::default());
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_click(center, Modifiers::default());
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let positions: Vec<f32> = instance.exports().get("positions").unwrap();
+    let left = f32::from(center.x) - 100.;
+    assert_eq!(positions, [left, left - 200., left]);
+}
+
+#[gpui::test]
+fn navigation_footer_resizes_to_its_limit_and_restores_the_preview(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local heights = {}
+        return {heights = heights, createView = function()
+            local scroll = ui.scrollHandle()
+            local height = 60
+            return {build = function()
+                local footer = ui.column({}, {
+                    id = "preview", height = "full",
+                    onSize = function(e) table.insert(heights, e.size.height) end,
+                })
+                return ui.navigationFooter {
+                    id = "library", width = 200, height = 200, scrollHandle = scroll,
+                    children = {ui.navigationSection {
+                        title = "Sounds",
+                        children = {ui.navigationItem { id = "bass", text = "Bass", selected = true }},
+                    }},
+                    footer = footer, footerHeight = height,
+                    onHeightChange = function(e) height = e.value; ui.notify() end,
+                }
+            end}
+        end}
+    "#).unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let grip = center + point(px(0.), px(37.));
+    let keys = Modifiers::default();
+    cx.simulate_mouse_down(grip, MouseButton::Left, keys);
+    for dy in [-20., -170., 90.] {
+        cx.simulate_mouse_move(grip + point(px(0.), px(dy)), MouseButton::Left, keys);
+        flush_events(cx, &mut views, &mut instance, &mut rx);
+    }
+    cx.simulate_keystrokes("escape");
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let heights: Vec<f32> = instance.exports().get("heights").unwrap();
+    // The preview content starts below its one-pixel top border.
+    assert_eq!(heights, [59., 79., 139., 31., 59.]);
+}
+
+#[gpui::test]
+fn tab_strips_scroll_with_fixed_actions_and_select_by_key(cx: &mut TestAppContext) {
+    for tabs in ["controlTabs", "choiceTabs"] {
+        let mut instance = instantiate(&r#"
+            local ui = require("@test/ui")
+            local selected = {}
+            return {selected = selected, createView = function()
+                local items = {}
+                for i = 1, 10 do items[i] = { id = tostring(i), text = "Instrument" } end
+                local scroll = ui.scrollHandle()
+                local key = "1"
+                return {build = function()
+                    return ui.TABS {
+                        id = "tabs", items = items, selected = key, width = 180, scrollHandle = scroll,
+                        actions = ui.rule {id = "end", width = 30, height = 28, onClick = function()
+                            scroll:scrollTo({x = 10000, y = 0})
+                            ui.notify()
+                        end},
+                        onSelect = function(id) key = id; table.insert(selected, id); ui.notify() end,
+                    }
+                end}
+            end}
+        "#.replace("TABS",tabs)).unwrap();
+        let mut views = Views::new();
+        let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+        for x in [-85., 75., 55.] {
+            cx.simulate_click(center + point(px(x), px(0.)), Modifiers::default());
+            flush_events(cx, &mut views, &mut instance, &mut rx);
+        }
+        let selected: Vec<String> = instance.exports().get("selected").unwrap();
+        assert_eq!(selected, ["1", "10"], "{tabs}");
+    }
+}
+
+#[gpui::test]
+fn branch_actions_and_nested_groups_have_independent_hit_targets(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local log = {}
+        return {log = log, createView = function()
+            local branch, group, selected = false, false, false
+            return {build = function()
+                return ui.column({ ui.chevronBranch {
+                    id = "takes", title = "Takes", expanded = branch,
+                    onToggle = function(open) branch = open; table.insert(log, "branch"); ui.notify() end,
+                    actions = ui.rule {id = "add", width = 32, height = 32,
+                        onClick = function() table.insert(log, "add") end},
+                    children = function()
+                        assert(branch)
+                        return {ui.controlGroup {
+                            id = "group", title = "Group", expanded = group,
+                            onToggle = function(open) group = open; table.insert(log, "group"); ui.notify() end,
+                            children = function()
+                                assert(group)
+                                return {ui.navigationItem {
+                                    id = "take", text = "Take 1", selected = selected,
+                                    onClick = function()
+                                        selected = not selected
+                                        table.insert(log, tostring(selected))
+                                        ui.notify()
+                                    end,
+                                }}
+                            end,
+                        }}
+                    end,
+                } }, {width = 200, height = 128})
+            end}
+        end}
+    "#).unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    for (x, y) in [
+        (85., -48.),
+        (0., -48.),
+        (0., -16.),
+        (0., 16.),
+        (0., -48.),
+        (0., -48.),
+        (0., 16.),
+    ] {
+        cx.simulate_click(center + point(px(x), px(y)), Modifiers::default());
+        flush_events(cx, &mut views, &mut instance, &mut rx);
+    }
+    let log: Vec<String> = instance.exports().get("log").unwrap();
+    assert_eq!(
+        log,
+        [
+            "add", "branch", "group", "true", "branch", "branch", "false"
+        ]
+    );
+}
+
+#[test]
+fn signals_keep_the_original_coordinates_of_the_visible_samples() -> Result<()> {
+    let tree = build_once(
+        r#"
+        local range = { start = 0.25, span = 0.5 }
+        local values = { 1, 0.25, 0.75, 0 }
+        local function wave(id, value)
+            return ui.waveform { id = id, interval = range, peaks = values, value = value, onValueChange = error }
+        end
+        local result = ui.column {
+            ui.scope { id = "scope", samples = { -1, -0.5, 0, 0.5, 1 }, interval = range },
+            ui.spectrum {
+                id = "spectrum", interval = range,
+                channels = { { values = values, color = 0x2dd4bf }, { values = { 0.5 }, color = 0xf472b6 } },
+            },
+            wave("in", 0.625),
+            wave("out", 0.1),
+        }
+        values[2] = 1
+        return result
+    "#,
+    )?;
+    assert!(
+        matches!(&tree.nodes[0], Node::Scope(values) if values.values.as_ref() == [-0.5, 0., 0.5])
+    );
+    let Node::Spectrum(channels) = &tree.nodes[1] else {
+        panic!("expected spectrum")
+    };
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].0.values.as_ref(), [0.25, 0.75]);
+    assert_eq!(channels[0].1, gpui::rgb(0x2dd4bf));
+    assert_eq!(channels[1].0.values.as_ref(), [0.5]);
+    assert!(
+        matches!(&tree.nodes[2], Node::Waveform { peaks, playhead: 0.625 }
+        if peaks.values.as_ref() == [0.25, 0.75] && (peaks.first, peaks.total) == (1, 4)
+            && (peaks.start, peaks.span) == (0.25, 0.5))
+    );
+    assert!(matches!(
+        &tree.nodes[3],
+        Node::Waveform { playhead: 0.1, .. }
+    ));
+    Ok(())
+}
+
+#[gpui::test]
+fn zoom_anchors_to_the_pointer_and_pan_cancels_across_rebuilds(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local log = {}
+        return {log = log, createView = function()
+            local view = nil
+            return {build = function()
+                return ui.scope {
+                    id = "scope", samples = {0, 1, -1, 0}, interval = view, width = 200, height = 100,
+                    onIntervalChange = function(e)
+                        view = e.interval
+                        table.insert(log, {view.start, view.span})
+                        ui.notify()
+                    end,
+                }
+            end}
+        end}
+    "#).unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let position = center - point(px(50.), px(0.));
+    let zoom = ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
+        ..Default::default()
+    };
+    cx.simulate_event(ScrollEvent {
+        delta: ScrollDelta::Lines(point(2., 1.)),
+        ..zoom.clone()
+    });
+    cx.simulate_event(zoom.clone());
+    cx.simulate_event(ScrollEvent {
+        delta: ScrollDelta::Lines(point(0., 7.5)),
+        ..zoom.clone()
+    });
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let left = MouseButton::Left;
+    let keys = Modifiers::default();
+    cx.simulate_mouse_down(center, left, keys);
+    cx.simulate_event(zoom.clone());
+    cx.simulate_mouse_move(position, left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_keystrokes("escape");
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_event(ScrollEvent {
+        delta: ScrollDelta::Lines(point(0., -100.)),
+        ..zoom
+    });
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let intervals: Vec<[f32; 2]> = instance.exports().get("log").unwrap();
+    assert_eq!(
+        intervals,
+        [
+            [0.125, 0.5],
+            [0.1875, 0.25],
+            [0.1875, 0.25],
+            [0.25, 0.25],
+            [0.1875, 0.25],
+            [0., 1.],
+        ]
+    );
+}
+
+#[gpui::test]
+fn waveform_and_playhead_seek_absolutely_and_alt_at_press_selects_pan(cx: &mut TestAppContext) {
+    let mut instance = instantiate(r#"
+        local ui = require("@test/ui")
+        local seeks, pans = {}, {}
+        return {seeks = seeks, pans = pans, createView = function()
+            local value = 0.5
+            local view = {start = 0.25, span = 0.5}
+            local function seek(e)
+                value = e.value
+                table.insert(seeks, value)
+                ui.notify()
+            end
+            local function pan(e)
+                view = e.interval
+                table.insert(pans, view.start)
+                ui.notify()
+            end
+            return {build = function()
+                return ui.column({
+                    ui.mediaPlayhead {id = "seek", height = 40, value = value, onValueChange = seek},
+                    ui.waveform {
+                        id = "wave", peaks = {0.5, 1, 0, 0.25}, value = value, height = 40,
+                        interval = view, onValueChange = seek, onIntervalChange = pan,
+                    },
+                }, { width = 200, height = 80 })
+            end}
+        end}
+    "#).unwrap();
+    let mut views = Views::new();
+    let (cx, mut rx, center) = interactive_view(cx, &mut instance, &mut views);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let left = MouseButton::Left;
+    let keys = Modifiers::default();
+    let point_on_wave = center + point(px(50.), px(20.));
+    cx.simulate_click(center - point(px(50.), px(20.)), keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_mouse_down(point_on_wave, left, keys);
+    cx.simulate_mouse_move(point_on_wave + point(px(100.), px(0.)), left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_keystrokes("escape");
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_mouse_down(point_on_wave, left, Modifiers { alt: true, ..keys });
+    let moved = point_on_wave - point(px(50.), px(0.));
+    cx.simulate_mouse_move(moved, left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    cx.simulate_mouse_up(moved, left, keys);
+    flush_events(cx, &mut views, &mut instance, &mut rx);
+    let seeks: Vec<f32> = instance.exports().get("seeks").unwrap();
+    let pans: Vec<f32> = instance.exports().get("pans").unwrap();
+    assert_eq!(seeks, [0.25, 0.25, 0.625, 0.75, 0.25]);
+    assert_eq!(pans, [0.25, 0.375, 0.375]);
+}
+
+#[test]
+fn invalid_signal_data_fails_at_build_and_axes_use_the_visible_range() -> Result<()> {
+    let tree = build_once(
+        r#"
+        assert(not pcall(ui.scope, {id = "scope", samples = {}, interval = {start = 0.9, span = 0.5}}))
+        assert(not pcall(ui.scope, {id = "scope", samples = {}, interval = {start = 0, span = 0}}))
+        assert(not pcall(ui.spectrum, {id = "spectrum", channels = {{values = {}, color = -1}}}))
+        assert(not pcall(ui.waveform, {id = "wave", peaks = {}, value = 0/0, onValueChange = error}))
+        assert(not pcall(ui.mediaPlayhead, {id = "seek", value = 0.5}))
+        local labels = {}
+        local plot = ui.spectrum {
+            id = "plot", channels = {}, interval = {start = 0.25, span = 0.5},
+            formatFrequency = function(x)
+                table.insert(labels, x)
+                return tostring(x)
+            end,
+        }
+        assert(labels[1] == 0.25 and labels[2] == 0.5 and labels[3] == 0.75)
+        return plot
+    "#,
+    )?;
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|node| matches!(node, Node::Spectrum(channels) if channels.is_empty()))
+    );
+    Ok(())
+}

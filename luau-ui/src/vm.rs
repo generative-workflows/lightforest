@@ -3,15 +3,15 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use gpui::{
-    DefiniteLength, Edges, EntityId, Modifiers, Overflow, Pixels, Point, ScrollDelta, ScrollEvent,
-    ScrollSource, TouchPhase, px, relative,
+    Axis, DefiniteLength, Edges, EntityId, Modifiers, Overflow, Pixels, Point, ScrollDelta,
+    ScrollEvent, ScrollSource, TouchPhase, px, relative, rgb,
 };
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
     self, AnyUserData, Error, FromLua, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table,
     Thread, UserData, UserDataMethods, UserDataRef, Value,
 };
-use lightforest_ui::components::MediaStatus;
+use lightforest_ui::components::{MediaStatus, PlotSamples};
 use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
 use lightforest_ui::layout::Columns;
 
@@ -349,6 +349,25 @@ fn samples(table: Table) -> mlua::Result<Arc<[f32]>> {
     Ok(samples.into())
 }
 
+fn plot_samples(table: Table) -> mlua::Result<PlotSamples<Arc<[f32]>>> {
+    let data = PlotSamples {
+        values: samples(table.raw_get("values")?)?,
+        first: table.raw_get("first")?,
+        total: table.raw_get("total")?,
+        start: table.raw_get("start")?,
+        span: table.raw_get("span")?,
+    };
+    if data.total > u32::MAX as usize
+        || data.first > data.total
+        || data.values.len() > data.total - data.first
+        || !(0.0..=1.0).contains(&data.start)
+        || !(1. / 64.0..=1.0).contains(&data.span)
+    {
+        return Err(Error::runtime("expected a valid plot range"));
+    }
+    Ok(data)
+}
+
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
     let text = |node: fn(String) -> Node| {
@@ -359,7 +378,49 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     ui.set("text", text(Node::Text)?)?;
     ui.set("title", text(Node::Title)?)?;
     ui.set("label", text(Node::Label)?)?;
+    ui.set("axisLabel", text(Node::AxisLabel)?)?;
     ui.set("caption", text(Node::Caption)?)?;
+    ui.set("navigationHeading", text(Node::NavigationHeading)?)?;
+    let labeled = |node: fn(String, bool) -> Node| {
+        lua.create_function(move |lua, (text, state, props): (String, Value, Table)| {
+            let Value::Boolean(state) = state else {
+                return Err(Error::runtime("expected a boolean control state"));
+            };
+            construct(lua, Some(props), |_| Ok(node(text, state)))
+        })
+    };
+    ui.set("navigationItem", labeled(Node::NavigationItem)?)?;
+    ui.set("branchHeader", labeled(Node::BranchHeader)?)?;
+    ui.set("groupHeader", labeled(Node::GroupHeader)?)?;
+    ui.set("controlTab", labeled(Node::ControlTab)?)?;
+    ui.set("choiceTab", labeled(Node::ChoiceTab)?)?;
+    ui.set(
+        "controlStrip",
+        lua.create_function(|lua, ()| construct(lua, None, |_| Ok(Node::ControlStrip)))?,
+    )?;
+    ui.set(
+        "footerGrip",
+        lua.create_function(|lua, props: Table| {
+            construct(lua, Some(props), |_| Ok(Node::FooterGrip))
+        })?,
+    )?;
+    ui.set(
+        "scrollThumb",
+        lua.create_function(|lua, (axis, dragging, props): (String, bool, Table)| {
+            let axis = match axis.as_str() {
+                "horizontal" => Axis::Horizontal,
+                "vertical" => Axis::Vertical,
+                _ => {
+                    return Err(Error::runtime(
+                        "expected a horizontal or vertical scroll thumb",
+                    ));
+                }
+            };
+            construct(lua, Some(props), |_| {
+                Ok(Node::ScrollThumb { axis, dragging })
+            })
+        })?,
+    )?;
     ui.set("navigationMessage", text(Node::NavigationMessage)?)?;
     ui.set("navigationStatus", text(Node::NavigationStatus)?)?;
     let chart = |node: fn(Arc<[f32]>) -> Node| {
@@ -369,6 +430,55 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     };
     ui.set("sparkbars", chart(Node::Sparkbars)?)?;
     ui.set("sparkline", chart(Node::Sparkline)?)?;
+    ui.set(
+        "scopeTrace",
+        lua.create_function(|lua, (data, props): (Table, Table)| {
+            construct(lua, Some(props), |_| Ok(Node::Scope(plot_samples(data)?)))
+        })?,
+    )?;
+    ui.set(
+        "spectrumBars",
+        lua.create_function(|lua, (channels, props): (Table, Table)| {
+            let mut layers = Vec::new();
+            channels.for_each(|key: Value, channel: Table| {
+                if key.as_usize() != Some(layers.len() + 1) {
+                    return Err(Error::runtime("expected a dense array of channels"));
+                }
+                let color = channel
+                    .raw_get::<Value>("color")?
+                    .as_usize()
+                    .filter(|&c| c <= 0xffffff)
+                    .ok_or_else(|| Error::runtime("expected a 24-bit RGB color"))?;
+                layers.push((
+                    plot_samples(channel.raw_get("samples")?)?,
+                    rgb(color as u32),
+                ));
+                Ok(())
+            })?;
+            construct(lua, Some(props), |_| Ok(Node::Spectrum(layers)))
+        })?,
+    )?;
+    ui.set(
+        "waveformBars",
+        lua.create_function(|lua, (values, playhead, props): (Table, f32, Table)| {
+            if !playhead.is_finite() {
+                return Err(Error::runtime("expected a finite playhead"));
+            }
+            construct(lua, Some(props), |_| {
+                Ok(Node::Waveform {
+                    peaks: plot_samples(values)?,
+                    playhead,
+                })
+            })
+        })?,
+    )?;
+    ui.set(
+        "seekTrack",
+        lua.create_function(|lua, props: Table| {
+            let value = fraction(&props)?;
+            construct(lua, Some(props), |_| Ok(Node::SeekTrack(value)))
+        })?,
+    )?;
     ui.set(
         "icon",
         lua.create_function(
@@ -509,6 +619,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     };
     ui.set("row", container(Node::Row)?)?;
     ui.set("column", container(Node::Column)?)?;
+    ui.set("footerPanel", container(Node::FooterPanel)?)?;
     ui.set(
         "scrollHandle",
         lua.create_function(|_, ()| Ok(ScrollHandle::default()))?,
