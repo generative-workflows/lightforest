@@ -1,10 +1,10 @@
 use gpui::{
-    App, Div, FontWeight, ParentElement, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgb,
+    App, Div, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px, rgb,
 };
 use lightforest_ui::components::label;
 use lightforest_ui::icons::{Lightforest, icon};
-use lightforest_ui::layout::{column, row, scroll};
+use lightforest_ui::layout::{column, row};
 use lightforest_ui::theme::Theme;
 use lightforest_workspace::sidebar::{Sidebar, rail_item};
 
@@ -109,7 +109,10 @@ fn extension_list(theme: &Theme, extensions: Option<&Extensions>) -> Div {
                 .child(label(theme, "Extensions").font_weight(FontWeight::SEMIBOLD)),
         )
         .child(
-            scroll("extension-list")
+            column()
+                .id("extension-list")
+                .size_full()
+                .overflow_scroll()
                 .px(theme.gap * 4.)
                 .py(theme.gap * 2.)
                 .when(empty, |list| {

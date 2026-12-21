@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use gpui::{DefiniteLength, Edges, ElementId, Pixels, SharedString};
+use gpui::{DefiniteLength, Edges, ElementId, Overflow, Pixels, Point, SharedString};
 use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::DragStart;
 use lightforest_ui::layout::Columns;
@@ -16,7 +16,7 @@ const MAX_DEPTH: usize = 256;
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct BuildId(pub u32);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct MountId(pub u64);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,7 +53,8 @@ pub struct Interactions {
     pub target: Target,
     pub click: Option<Propagation>,
     pub drag: Option<DragStart>,
-    pub scroll: Option<Propagation>,
+    pub wheel: Option<Propagation>,
+    pub scroll: Option<Scroll>,
     pub measure: Option<LayoutListener>,
 }
 
@@ -69,6 +70,14 @@ pub struct Layout {
     pub width: Option<DefiniteLength>,
     pub height: Option<DefiniteLength>,
     pub flex: Option<Flex>,
+    pub overflow_x: Option<Overflow>,
+    pub overflow_y: Option<Overflow>,
+}
+
+impl Layout {
+    pub fn scrolls(&self) -> bool {
+        self.overflow_x == Some(Overflow::Scroll) || self.overflow_y == Some(Overflow::Scroll)
+    }
 }
 
 pub struct Layer {
@@ -76,10 +85,21 @@ pub struct Layer {
     pub insets: Option<Edges<Option<Pixels>>>,
 }
 
+/// Keep the mount's current offset unless a destination was requested.
+#[derive(Default)]
+pub struct Scroll {
+    pub request: Option<ScrollRequest>,
+}
+
+#[derive(Clone, Copy)]
+pub enum ScrollRequest {
+    To(Point<Pixels>),
+    Bottom,
+}
+
 pub enum Node {
     Row(Vec<usize>),
     Column(Vec<usize>),
-    Scroll(Vec<usize>),
     Stack(Vec<Layer>),
     Grid {
         columns: Columns,
@@ -154,10 +174,9 @@ fn validate_node(nodes: &[Node], index: usize, seen: &mut [bool], depth: usize) 
     *visited = true;
     let visit = |child| validate_node(nodes, child, seen, depth + 1);
     match &nodes[index] {
-        Node::Row(children)
-        | Node::Column(children)
-        | Node::Scroll(children)
-        | Node::Grid { children, .. } => children.iter().copied().try_for_each(visit),
+        Node::Row(children) | Node::Column(children) | Node::Grid { children, .. } => {
+            children.iter().copied().try_for_each(visit)
+        }
         Node::Stack(layers) => layers.iter().map(|layer| layer.child).try_for_each(visit),
         _ => Ok(()),
     }

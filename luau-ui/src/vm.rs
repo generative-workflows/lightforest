@@ -1,15 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use gpui::{
-    DefiniteLength, Edges, EntityId, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
+    DefiniteLength, Edges, EntityId, Modifiers, Overflow, Pixels, Point, ScrollDelta, ScrollEvent,
     ScrollSource, TouchPhase, px, relative,
 };
 use lightforest_runtime::Instance;
 use lightforest_runtime::mlua::{
     self, AnyUserData, Error, FromLua, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, Table,
-    Thread, UserDataRef, Value,
+    Thread, UserData, UserDataMethods, UserDataRef, Value,
 };
 use lightforest_ui::components::MediaStatus;
 use lightforest_ui::gestures::drag::{DragEvent, DragPhase};
@@ -17,7 +17,7 @@ use lightforest_ui::layout::Columns;
 
 use crate::icons::IconValue;
 use crate::mounts::{Binding, Mounts};
-use crate::tree::{BuildId, ElementTree, Flex, Layer, Layout, Node};
+use crate::tree::{BuildId, ElementTree, Flex, Layer, Layout, Node, Scroll, ScrollRequest};
 use crate::{Action, Event, Measurement, ViewConnection};
 
 // Keep the handle exactly representable as a Luau number (32 + 20 bits).
@@ -28,26 +28,35 @@ struct Build {
     nodes: Vec<Node>,
     layouts: HashMap<usize, Layout>,
     bindings: Vec<(usize, Binding)>,
+    scroll_handles: Vec<(usize, AnyUserData)>,
 }
 
 impl Build {
     fn push(&mut self, node: Node, props: Option<Table>) -> mlua::Result<u64> {
-        let index = self.nodes.len() as u64;
-        if index >= STRIDE {
+        let index = self.nodes.len();
+        if index as u64 >= STRIDE {
             return Err(Error::runtime("too many elements in one build"));
         }
-        let (layout, binding) = match props {
-            Some(props) => (layout(&props)?, Binding::read(&props)?),
-            None => (Layout::default(), None),
-        };
-        if layout != Layout::default() {
-            self.layouts.insert(self.nodes.len(), layout);
-        }
-        if let Some(binding) = binding {
-            self.bindings.push((self.nodes.len(), binding));
+        if let Some(props) = props {
+            let layout = layout(&props)?;
+            let handle = match props.raw_get("scrollHandle")? {
+                Value::Nil => None,
+                Value::UserData(handle) if handle.is::<ScrollHandle>() => Some(handle),
+                _ => return Err(Error::runtime("expected a ui.scrollHandle()")),
+            };
+            let scroll = (layout.scrolls() || handle.is_some()).then(Scroll::default);
+            if let Some(binding) = Binding::read(&props, scroll)? {
+                self.bindings.push((index, binding));
+            }
+            if let Some(handle) = handle {
+                self.scroll_handles.push((index, handle));
+            }
+            if layout != Layout::default() {
+                self.layouts.insert(index, layout);
+            }
         }
         self.nodes.push(node);
-        Ok(u64::from(self.id.0) * STRIDE + index)
+        Ok(u64::from(self.id.0) * STRIDE + index as u64)
     }
 
     fn index(&self, handle: f64) -> mlua::Result<usize> {
@@ -103,7 +112,7 @@ impl Build {
         })
     }
 
-    fn finish(self, lua: &Lua, handle: f64, current: &Mounts) -> Result<(ElementTree, Mounts)> {
+    fn publish(self, lua: &Lua, handle: f64, live: &mut LiveView) -> Result<()> {
         let root = self.index(handle)?;
         let mut tree = ElementTree {
             interactions: HashMap::with_capacity(self.bindings.len()),
@@ -111,8 +120,38 @@ impl Build {
             nodes: self.nodes,
             root,
         };
-        let mounts = current.reconcile(lua, self.id, &mut tree, self.bindings)?;
-        Ok((tree, mounts))
+        let mounts = live
+            .mounts
+            .reconcile(lua, self.id, &mut tree, self.bindings)?;
+
+        // A failed build or an unreachable element must leave its request intact.
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
+        for (index, handle) in self.scroll_handles {
+            let Some(scroll) = tree
+                .interactions
+                .get_mut(&index)
+                .and_then(|i| i.scroll.as_mut())
+            else {
+                continue;
+            };
+            ensure!(
+                seen.insert(handle.to_pointer()),
+                "a scroll handle can only drive one element"
+            );
+            let handle = handle.borrow_mut::<ScrollHandle>()?;
+            if handle.pending.is_some() {
+                scroll.request = handle.pending;
+                pending.push(handle);
+            }
+        }
+        if live.connection.trees.send(tree).is_ok() {
+            live.mounts = mounts;
+            for mut handle in pending {
+                handle.pending = None;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -199,6 +238,26 @@ fn finite(value: Value, key: &str) -> mlua::Result<f32> {
         .ok_or_else(|| Error::runtime(format!("expected a finite number for {key}")))
 }
 
+#[derive(Default)]
+struct ScrollHandle {
+    pending: Option<ScrollRequest>,
+}
+
+impl UserData for ScrollHandle {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("scrollTo", |_, handle, position: Table| {
+            let x = finite(position.raw_get("x")?, "x")?;
+            let y = finite(position.raw_get("y")?, "y")?;
+            handle.pending = Some(ScrollRequest::To(Point::new(px(x), px(y))));
+            Ok(())
+        });
+        methods.add_method_mut("scrollToBottom", |_, handle, ()| {
+            handle.pending = Some(ScrollRequest::Bottom);
+            Ok(())
+        });
+    }
+}
+
 fn columns(value: Value) -> mlua::Result<Columns> {
     if let Value::Table(props) = value {
         let min_width = finite(props.raw_get("minWidth")?, "minWidth")?;
@@ -231,6 +290,19 @@ fn length(props: &Table, key: &str) -> mlua::Result<Option<DefiniteLength>> {
     }
 }
 
+fn overflow(props: &Table, key: &str) -> mlua::Result<Option<Overflow>> {
+    match props.raw_get::<Value>(key)? {
+        Value::Nil => Ok(None),
+        Value::String(s) if s == "visible" => Ok(Some(Overflow::Visible)),
+        Value::String(s) if s == "clip" => Ok(Some(Overflow::Clip)),
+        Value::String(s) if s == "hidden" => Ok(Some(Overflow::Hidden)),
+        Value::String(s) if s == "scroll" => Ok(Some(Overflow::Scroll)),
+        _ => Err(Error::runtime(format!(
+            "expected 'visible', 'clip', 'hidden' or 'scroll' for {key}"
+        ))),
+    }
+}
+
 fn layout(props: &Table) -> mlua::Result<Layout> {
     let flex = match props.raw_get::<Value>("flex")? {
         Value::Nil => None,
@@ -248,6 +320,8 @@ fn layout(props: &Table) -> mlua::Result<Layout> {
         width: length(props, "width")?,
         height: length(props, "height")?,
         flex,
+        overflow_x: overflow(props, "overflowX")?,
+        overflow_y: overflow(props, "overflowY")?,
     })
 }
 
@@ -436,15 +510,8 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     ui.set("row", container(Node::Row)?)?;
     ui.set("column", container(Node::Column)?)?;
     ui.set(
-        "scroll",
-        lua.create_function(|lua, (children, props): (Table, Table)| {
-            if props.raw_get::<Value>("id")?.is_nil() {
-                return Err(Error::runtime("scroll requires a nonempty string id"));
-            }
-            construct(lua, Some(props), |build| {
-                Ok(Node::Scroll(build.children(children, |h| build.index(h))?))
-            })
-        })?,
+        "scrollHandle",
+        lua.create_function(|_, ()| Ok(ScrollHandle::default()))?,
     )?;
     ui.set(
         "stack",
@@ -561,16 +628,16 @@ impl Views {
                 };
                 invoke(instance, handler.function, Callback::default(), measured).await?
             }
-            Action::Scroll(target, event) => {
-                let Some(handler) = live.mounts.scroll(&target) else {
+            Action::Wheel(target, event) => {
+                let Some(handler) = live.mounts.wheel(&target) else {
                     return Ok(());
                 };
-                let scroll = LuaScroll {
+                let wheel = LuaWheel {
                     id: target.key.as_ref(),
                     target: handler.target,
                     event,
                 };
-                invoke(instance, handler.function, Callback::default(), scroll).await?
+                invoke(instance, handler.function, Callback::default(), wheel).await?
             }
         };
         if state.notified {
@@ -587,6 +654,7 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
         nodes: Vec::new(),
         layouts: HashMap::new(),
         bindings: Vec::new(),
+        scroll_handles: Vec::new(),
     };
     let (build, handle) = invoke(instance, live.view.raw_get("build")?, build, ()).await?;
     let lua = live
@@ -594,11 +662,7 @@ async fn rebuild(instance: &mut Instance, live: &mut LiveView, id: &mut BuildId)
         .weak_lua()
         .try_upgrade()
         .context("view VM was dropped")?;
-    let (tree, mounts) = build.finish(&lua, handle, &live.mounts)?;
-    if live.connection.trees.send(tree).is_ok() {
-        live.mounts = mounts;
-    }
-    Ok(())
+    build.publish(&lua, handle, live)
 }
 
 fn point(lua: &Lua, p: Point<f32>) -> mlua::Result<Table> {
@@ -686,13 +750,13 @@ impl IntoLua for LuaDrag<'_> {
     }
 }
 
-struct LuaScroll<'a> {
+struct LuaWheel<'a> {
     id: &'a str,
     target: AnyUserData,
     event: ScrollEvent,
 }
 
-impl IntoLua for LuaScroll<'_> {
+impl IntoLua for LuaWheel<'_> {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let event = self.event;
         let data = pointer_event(lua, self.id, self.target, event.position, event.modifiers)?;

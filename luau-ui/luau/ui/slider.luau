@@ -20,6 +20,8 @@ local function slider(track: (types.SliderTrackProps) -> types.Element, props: t
         width = props.width,
         height = props.height,
         flex = props.flex,
+        overflowX = props.overflowX,
+        overflowY = props.overflowY,
         value = fraction,
         readout = props.readout,
         dragStart = "immediate",

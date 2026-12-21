@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Edges, Entity, EntityId,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder, px, rgb,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollEvent, ScrollHandle,
+    Stateful, StatefulInteractiveElement, Styled, Task, Window, auto, div, prelude::FluentBuilder,
+    px, rgb,
 };
 use lightforest_ui::components::{
     caption, dial, elapsed_time, label, labeled_dial, level_meter, media_placeholder,
@@ -10,11 +13,13 @@ use lightforest_ui::components::{
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
 use lightforest_ui::icons::icon;
-use lightforest_ui::layout::{column, grid, observe_layout, row, scroll, stack};
+use lightforest_ui::layout::{column, grid, observe_layout, row, stack};
 use lightforest_ui::theme::Theme;
 use tokio::sync::mpsc;
 
-use crate::tree::{ElementTree, Flex, Interactions, Layout, Measure, Node, Propagation};
+use crate::tree::{
+    ElementTree, Flex, Interactions, Layout, Measure, MountId, Node, Propagation, ScrollRequest,
+};
 use crate::{Action, Event, Measurement, ViewConnection};
 
 impl Layout {
@@ -26,6 +31,12 @@ impl Layout {
         let mut element = element
             .when_some(self.width, |el, width| el.w(width))
             .when_some(self.height, |el, height| el.h(height));
+        if let Some(overflow) = self.overflow_x {
+            element.style().overflow.x = Some(overflow);
+        }
+        if let Some(overflow) = self.overflow_y {
+            element.style().overflow.y = Some(overflow);
+        }
         if let Some(edges) = insets {
             element = element
                 .absolute()
@@ -49,10 +60,28 @@ impl Layout {
     }
 }
 
+#[derive(Default)]
+struct ScrollState {
+    handle: ScrollHandle,
+    pending: Option<ScrollRequest>,
+}
+
+impl ScrollState {
+    fn apply_request(&mut self) {
+        match self.pending.take() {
+            // GPUI offsets translate the content in the opposite direction.
+            Some(ScrollRequest::To(position)) => self.handle.set_offset(-position),
+            Some(ScrollRequest::Bottom) => self.handle.scroll_to_bottom(),
+            None => {}
+        }
+    }
+}
+
 pub struct View {
     id: EntityId,
     theme: Theme,
     tree: Option<ElementTree>,
+    scrolls: HashMap<MountId, ScrollState>,
     drags: DragHandle,
     send: Box<dyn Fn(Event)>,
     _listener: Task<()>,
@@ -70,6 +99,7 @@ impl View {
             id: cx.entity_id(),
             theme,
             tree: None,
+            scrolls: HashMap::new(),
             drags: DragHandle::new(cx),
             send: Box::new(on_event),
             _listener: cx.spawn(async move |view, cx| {
@@ -83,6 +113,7 @@ impl View {
                         {
                             view.drags.abandon(cx);
                         }
+                        view.reconcile_scrolls(&tree);
                         view.tree = Some(tree);
                         cx.notify();
                     })
@@ -91,6 +122,7 @@ impl View {
                 // The worker stopped or the first build failed.
                 view.update(cx, |view, cx| {
                     view.drags.abandon(cx);
+                    view.scrolls.clear();
                     view.tree = None;
                     cx.notify();
                 })
@@ -102,6 +134,22 @@ impl View {
             trees,
         };
         (view, connection)
+    }
+
+    // Several trees can arrive before the next render. A new destination
+    // replaces a pending one, while a rebuild with no destination keeps it.
+    fn reconcile_scrolls(&mut self, tree: &ElementTree) {
+        let mut next = HashMap::new();
+        for props in tree.interactions.values() {
+            let Some(scroll) = &props.scroll else {
+                continue;
+            };
+            let id = props.target.mount;
+            let mut state = self.scrolls.remove(&id).unwrap_or_default();
+            state.pending = scroll.request.or(state.pending);
+            next.insert(id, state);
+        }
+        self.scrolls = next;
     }
 }
 
@@ -123,6 +171,9 @@ impl Render for View {
             return content;
         };
 
+        for state in self.scrolls.values_mut() {
+            state.apply_request();
+        }
         let has_drag = tree.interactions.values().any(|i| i.drag.is_some());
         let content = if has_drag || self.drags.is_consumed(cx) {
             content.child(self.drags.tracker())
@@ -152,13 +203,6 @@ impl View {
         let element = match &tree.nodes[index] {
             Node::Row(children) => row().children(children.iter().map(render_child)),
             Node::Column(children) => column().children(children.iter().map(render_child)),
-            Node::Scroll(children) => {
-                let props = interactions.expect("scroll requires an ID at build time");
-                let children = children.iter().map(render_child);
-                let element = scroll(props.target.element_id()).children(children);
-                let element = layout.apply(element, insets);
-                return self.attach_listeners(element, props, cx);
-            }
             Node::Grid { columns, children } => grid(*columns)
                 .children(children.iter().map(render_child))
                 .into_div(),
@@ -223,15 +267,18 @@ impl View {
             return element.into_any_element();
         };
         let element = element.id(props.target.element_id());
-        self.attach_listeners(element, props, cx)
+        self.attach_interactions(element, props, cx)
     }
 
-    fn attach_listeners(
+    fn attach_interactions(
         &self,
         mut element: Stateful<Div>,
         props: &Interactions,
         cx: &Context<Self>,
     ) -> AnyElement {
+        if let Some(state) = self.scrolls.get(&props.target.mount) {
+            element = element.track_scroll(&state.handle);
+        }
         if let Some(start) = props.drag {
             let target = props.target.clone();
             element = element.on_drag_gesture(
@@ -254,13 +301,13 @@ impl View {
                 view.dispatch(Action::Click(target.clone()));
             }));
         }
-        if let Some(propagation) = props.scroll {
+        if let Some(propagation) = props.wheel {
             let target = props.target.clone();
             element = element.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                 if propagation == Propagation::Stop {
                     cx.stop_propagation();
                 }
-                view.dispatch(Action::Scroll(target.clone(), event.clone()));
+                view.dispatch(Action::Wheel(target.clone(), event.clone()));
             }));
         }
         let Some(listener) = props.measure else {

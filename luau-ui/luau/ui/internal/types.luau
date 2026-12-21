@@ -28,43 +28,55 @@ export type DragEvent = {
     modifiers: Modifiers,
 }
 
-export type ScrollDelta = Point & { unit: "pixels" | "lines" }
+export type WheelDelta = Point & { unit: "pixels" | "lines" }
 export type TouchPhase = "started" | "moved" | "ended" | "cancelled"
-export type ScrollSource = "pointer" | "touch"
+export type WheelSource = "pointer" | "touch"
 
-export type ScrollEvent = {
+export type WheelEvent = {
     id: string,
     currentTarget: Target,
     position: Point,
-    delta: ScrollDelta,
+    delta: WheelDelta,
     modifiers: Modifiers,
     touchPhase: TouchPhase,
-    source: ScrollSource,
+    source: WheelSource,
+}
+
+export type ScrollHandle = {
+    read scrollTo: (self: ScrollHandle, position: Point) -> (),
+    read scrollToBottom: (self: ScrollHandle) -> (),
 }
 
 export type Stopped<T> = { read handler: T, read propagation: "stop" }
 type Listener<T> = T | Stopped<T>
 
-type Listeners<Id> = {
+type InteractionsFor<Id> = {
     read id: Id,
+    read scrollHandle: ScrollHandle?,
     onSize: ((event: SizeEvent) -> ())?,
     onBounds: ((event: BoundsEvent) -> ())?,
     onClick: Listener<(id: string, currentTarget: Target) -> ()>?,
-    onScroll: Listener<(event: ScrollEvent) -> ()>?,
+    onWheel: Listener<(event: WheelEvent) -> ()>?,
     onDrag: ((event: DragEvent) -> ())?,
     dragStart: ("immediate" | "threshold")?,
 }
 
 export type Length = number | "full"
 export type Flex = number | "auto" | "none"
-export type Layout = { read width: Length?, read height: Length?, read flex: Flex? }
+export type Overflow = "visible" | "clip" | "hidden" | "scroll"
+export type Layout = {
+    read width: Length?,
+    read height: Length?,
+    read flex: Flex?,
+    read overflowX: Overflow?,
+    read overflowY: Overflow?,
+}
 export type Insets = { top: number?, right: number?, bottom: number?, left: number? }
 export type Positioned = { read child: Element, read insets: Insets }
 export type Columns = number | { read minWidth: number }
 
-export type Interactions = Layout & Listeners<string>
-export type ScrollProps = Interactions
-export type Props = Layout & Listeners<string?>
+export type Interactions = Layout & InteractionsFor<string>
+export type Props = Layout & InteractionsFor<string?>
 
 type Grid = { columns: Columns, children: {Element} }
 type Dial = { value: number, diameter: number? }

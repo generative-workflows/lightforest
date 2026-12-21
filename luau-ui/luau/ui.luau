@@ -37,22 +37,23 @@ export type Modifiers = types.Modifiers
 ]]
 export type DragEvent = types.DragEvent
 
-export type ScrollDelta = types.ScrollDelta
+export type WheelDelta = types.WheelDelta
 export type TouchPhase = types.TouchPhase
-export type ScrollSource = types.ScrollSource
+export type WheelSource = types.WheelSource
 
 --[[
-    Position is in window pixels. Delta keeps both axes and the original
-    units. Wheels and trackpads use the "pointer" source.
-    A wheel may send only "moved" samples.
+    onWheel reports input even if the content stays still. Position is in
+    window pixels. Delta keeps both axes and the original units. Wheels and
+    trackpads use the "pointer" source. A wheel may send only "moved" samples.
 ]]
-export type ScrollEvent = types.ScrollEvent
+export type WheelEvent = types.WheelEvent
 
 --[[
-    Listeners require an ID unique in the view. Queued events use the latest
-    listener for the same mount. Removing an element ends its mount.
+    Listeners, scroll handles and native scrolling require an ID unique in
+    the view. Queued events use the latest listener for the same mount.
+    Removing an element ends its mount.
     The id and currentTarget identify the element whose listener is running.
-    Clicks and scrolls bubble by default. The innermost draggable element
+    Clicks and wheel events bubble by default. The innermost draggable element
     owns the drag. Set dragStart to "immediate" to begin on press instead
     of waiting for more than two pixels of movement.
 
@@ -72,13 +73,22 @@ export type Length = types.Length
     "none" keeps the requested size.
 ]]
 export type Flex = types.Flex
+
+--[[
+    Omitted axes keep the element's style, normally "visible". "clip" masks
+    overflow while preserving the natural minimum size. "hidden" also allows
+    shrinking. "scroll" enables native scrolling without drawing a scrollbar.
+    Give the container a bounded size and use flex = "none" on children that
+    should keep their size.
+]]
+export type Overflow = types.Overflow
 export type Layout = types.Layout
 export type Insets = types.Insets
 export type Positioned = types.Positioned
 export type Columns = types.Columns
 type Layers = { read [number]: Element | Positioned }
 export type Props = types.Props
-export type ScrollProps = types.ScrollProps
+export type ScrollHandle = types.ScrollHandle
 
 export type ProgressProps = types.ProgressProps
 export type LevelMeterProps = types.LevelMeterProps
@@ -114,7 +124,7 @@ export type GridProps = types.GridProps
 type Native = {
     row: ({Element}, Props?) -> Element,
     column: ({Element}, Props?) -> Element,
-    scroll: ({Element}, ScrollProps) -> Element,
+    scrollHandle: () -> ScrollHandle,
     stack: (Layers, Props?) -> Element,
     grid: (GridProps) -> Element,
     text: (string, Props?) -> Element,
@@ -143,8 +153,9 @@ local native: Native = ...
 local ui = {}
 
 --[[
-    Wrap an onClick or onScroll handler to stop that event from bubbling
+    Wrap an onClick or onWheel handler to stop that event from bubbling
     to ancestors. Stopping a click still allows a parent drag to start.
+    Stopping a wheel event still allows this element to scroll.
 ]]
 function ui.stopEvent<A...>(handler: (A...) -> ()): types.Stopped<(A...) -> ()>
     return { handler = handler, propagation = "stop" }
@@ -288,11 +299,13 @@ function ui.column(children: {Element}, props: Props?): Element
 end
 
 --[[
-    A bounded viewport that scrolls overflowing content on either axis.
-    Give it a stable ID. Use flex = "none" on children that should keep their size.
+    Keep one handle per element across builds and pass it as scrollHandle.
+    Call scrollTo with { x, y } in pixels from the top left, or scrollToBottom
+    to reach the bottom after layout. Call ui.notify() to rebuild. The latest
+    request applies once. Use "hidden" for movement without native wheel input.
 ]]
-function ui.scroll(children: {Element}, props: ScrollProps): Element
-    return native.scroll(children, props)
+function ui.scrollHandle(): ScrollHandle
+    return native.scrollHandle()
 end
 
 --[[

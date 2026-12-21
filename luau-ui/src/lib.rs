@@ -58,7 +58,7 @@ enum Measurement {
 enum Action {
     Click(Target),
     Drag(Target, DragEvent),
-    Scroll(Target, ScrollEvent),
+    Wheel(Target, ScrollEvent),
     Measured(Target, BuildId, Measurement),
     Close,
 }

@@ -10,7 +10,8 @@ use lightforest_runtime::mlua::{
 use lightforest_ui::gestures::drag::{DragPhase, DragStart};
 
 use crate::tree::{
-    BuildId, ElementTree, Interactions, LayoutListener, Measure, MountId, Propagation, Target,
+    BuildId, ElementTree, Interactions, LayoutListener, Measure, MountId, Propagation, Scroll,
+    Target,
 };
 
 struct Listener {
@@ -43,15 +44,16 @@ pub struct Binding {
     click: Option<Listener>,
     drag: Option<Function>,
     drag_start: DragStart,
-    scroll: Option<Listener>,
+    wheel: Option<Listener>,
+    scroll: Option<Scroll>,
     measure: Option<(Measure, Function)>,
 }
 
 impl Binding {
-    pub fn read(props: &Table) -> mlua::Result<Option<Self>> {
+    pub fn read(props: &Table, scroll: Option<Scroll>) -> mlua::Result<Option<Self>> {
         let click = props.raw_get::<Option<Listener>>("onClick")?;
         let drag = props.raw_get::<Option<Function>>("onDrag")?;
-        let scroll = props.raw_get::<Option<Listener>>("onScroll")?;
+        let wheel = props.raw_get::<Option<Listener>>("onWheel")?;
         let measure = match (props.raw_get("onSize")?, props.raw_get("onBounds")?) {
             (None, None) => None,
             (Some(f), None) => Some((Measure::Size, f)),
@@ -63,7 +65,11 @@ impl Binding {
                 SharedString::from(key.to_str()?.to_owned())
             }
             Value::Nil
-                if click.is_none() && drag.is_none() && scroll.is_none() && measure.is_none() =>
+                if click.is_none()
+                    && drag.is_none()
+                    && wheel.is_none()
+                    && scroll.is_none()
+                    && measure.is_none() =>
             {
                 return Ok(None);
             }
@@ -87,6 +93,7 @@ impl Binding {
             click,
             drag,
             drag_start,
+            wheel,
             scroll,
             measure,
         }))
@@ -107,7 +114,7 @@ struct Mount {
     target: AnyUserData,
     click: Option<Function>,
     drag: Option<Function>,
-    scroll: Option<Function>,
+    wheel: Option<Function>,
     gesture: Option<AnyUserData>,
     measure: Option<(LayoutListener, Function)>,
 }
@@ -148,6 +155,7 @@ impl Mounts {
                 click,
                 drag,
                 drag_start,
+                wheel,
                 scroll,
                 measure,
             } = binding;
@@ -178,7 +186,8 @@ impl Mounts {
                     },
                     click: click.as_ref().map(|listener| listener.propagation),
                     drag: drag.as_ref().map(|_| drag_start),
-                    scroll: scroll.as_ref().map(|listener| listener.propagation),
+                    wheel: wheel.as_ref().map(|listener| listener.propagation),
+                    scroll,
                     measure: measure.as_ref().map(|(listener, _)| *listener),
                 },
             );
@@ -189,7 +198,7 @@ impl Mounts {
                     target,
                     click: click.map(|listener| listener.handler),
                     drag,
-                    scroll: scroll.map(|listener| listener.handler),
+                    wheel: wheel.map(|listener| listener.handler),
                     gesture,
                     measure,
                 },
@@ -215,9 +224,9 @@ impl Mounts {
         Some(mount.handler(mount.click.as_ref()?))
     }
 
-    pub fn scroll(&mut self, target: &Target) -> Option<Handler> {
+    pub fn wheel(&mut self, target: &Target) -> Option<Handler> {
         let mount = self.mount(target)?;
-        Some(mount.handler(mount.scroll.as_ref()?))
+        Some(mount.handler(mount.wheel.as_ref()?))
     }
 
     pub fn drag(
