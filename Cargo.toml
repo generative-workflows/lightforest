@@ -6,6 +6,7 @@ members = ["app", "app-host", "extension", "luau-ui"]
 anyhow = "1"
 futures-lite = "2"
 gpui = "0.3"
+lightforest-media-luau = { path = "../lightforest-runtime/media-luau" }
 lightforest-runtime = { path = "../lightforest-runtime/runtime" }
 lightforest-ui = { path = "../lightforest-ui/crates/ui" }
 lightforest-workspace = { path = "../lightforest-ui/crates/workspace" }

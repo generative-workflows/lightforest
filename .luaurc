@@ -1,4 +1,7 @@
 {
     "languageMode": "strict",
-    "aliases": { "app": "./luau-ui/luau" }
+    "aliases": {
+        "app": "./luau-ui/luau",
+        "media": "../lightforest-runtime/media-luau/luau"
+    }
 }

@@ -125,3 +125,30 @@ fn apps_can_schedule_and_cancel_during_init() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn apps_can_use_media_buffers_without_file_access() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("pixel.ppm");
+    let ppm = "P6\n1 1\n255\nrgb";
+    fs::write(&path, ppm)?;
+    fs::write(
+        dir.path().join("init.luau"),
+        format!(
+            r#"
+            local image = require("@media/image")
+            local video = require("@media/video")
+            local audio = require("@media/audio")
+            return {{init = function()
+                local bytes = buffer.fromstring({ppm:?})
+                assert(image.decode(bytes).width == 1)
+                assert(video.reader(bytes):read())
+                assert(#audio.fromBuffer(buffer.create(8), 8000, 1) == 2)
+                assert(not pcall(image.decode, {path:?}))
+            end}}
+        "#
+        ),
+    )?;
+    let _app = block_on(AppHost::new()?.start(dir.path()))?;
+    Ok(())
+}

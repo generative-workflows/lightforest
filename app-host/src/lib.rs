@@ -37,7 +37,10 @@ pub struct AppHost {
 
 impl AppHost {
     pub fn new() -> Result<Self> {
-        let runtime = Runtime::builder().library("app", library()).build()?;
+        let runtime = Runtime::builder()
+            .library("app", library())
+            .library("media", lightforest_media_luau::library())
+            .build()?;
         Ok(Self { runtime })
     }
 
