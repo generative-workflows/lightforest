@@ -5,8 +5,9 @@ use futures_lite::future::block_on;
 use gpui::{
     Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
-use lightforest_runtime::mlua::Table;
+use lightforest_runtime::mlua::{Function, Table};
 use lightforest_runtime::{InstanceConfig, Runtime};
+use lightforest_ui::graphics::ImageSource;
 use lightforest_ui::theme::Theme;
 use tempfile::tempdir;
 
@@ -397,13 +398,13 @@ fn timeline_projects_frames_and_crops_source_peaks() -> Result<()> {
 }
 
 // Supply a manual clock so the example can be exercised at exact timestamps.
-fn timeline_example() -> Instance {
+fn playback_example(source: &'static str) -> Instance {
     let app = tempdir().unwrap();
     fs::write(
         app.path().join("init.luau"),
         r#"
             require("@app/example").init()
-            local create = require("@app/runtime").timeline
+            local create = require("@app/runtime").create
             local time = require("@app/time")
             local dirty = false
             return {
@@ -420,6 +421,7 @@ fn timeline_example() -> Instance {
     )
     .unwrap();
     Runtime::builder()
+        .library("media", lightforest_media_luau::library())
         .library(
             "app",
             library()
@@ -439,14 +441,11 @@ fn timeline_example() -> Instance {
                     "runtime",
                     r#"
                     local app = {}
-                    function app.registerView(spec) app[spec.id] = spec.create end
+                    function app.registerView(spec) app.create = spec.create end
                     return app
                 "#,
                 )
-                .source(
-                    "example",
-                    include_str!("../../../.lightforest/extensions/04-timeline/app/init.luau"),
-                ),
+                .source("example", source),
         )
         .build()
         .unwrap()
@@ -455,6 +454,54 @@ fn timeline_example() -> Instance {
         .instantiate(InstanceConfig::new())
         .map(Instance::new)
         .unwrap()
+}
+
+fn timeline_example() -> Instance {
+    playback_example(include_str!(
+        "../../../.lightforest/extensions/04-timeline/app/init.luau"
+    ))
+}
+
+#[test]
+fn video_player_advances_the_surface_between_control_updates() -> Result<()> {
+    block_on(async {
+        let mut instance = playback_example(include_str!(
+            "../../../.lightforest/extensions/05-video-player/app/init.luau"
+        ));
+        let mut mount = Mount::new(1, &mut instance).await?;
+        let tree = mount.trees.try_recv()?;
+        mount.rendered(&mut instance).await?;
+        let picture = tree
+            .interactions
+            .iter()
+            .find(|(_, props)| props.target.key == "picture")
+            .unwrap()
+            .0;
+        let Node::Leaf(Visual::Image(ImageSource::Surface(surface))) = &tree.nodes[picture.0]
+        else {
+            panic!("expected a video surface");
+        };
+        let first = surface.current().unwrap();
+        instance.dispatch(mount.click(&tree, *picture)).await?;
+        mount.trees.try_recv()?;
+        mount.rendered(&mut instance).await?;
+        let tick: Function = instance.exports().get("tick")?;
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick.clone(), 10.06).await?,
+            (false, true)
+        );
+        assert!(first != surface.current().unwrap());
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick.clone(), 10.15).await?,
+            (true, true)
+        );
+        instance.dispatch(Event(mount.id, Action::Close)).await?;
+        assert_eq!(
+            instance.call::<(bool, bool)>(tick, 10.2).await?,
+            (false, false)
+        );
+        Ok(())
+    })
 }
 
 #[test]
@@ -473,9 +520,7 @@ fn timeline_playback_uses_elapsed_time_and_stops_on_close() -> Result<()> {
         instance.dispatch(mount.click(&tree, *play)).await?;
         mount.trees.try_recv()?;
         mount.rendered(&mut instance).await?;
-        let tick = instance
-            .exports()
-            .get::<lightforest_runtime::mlua::Function>("tick")?;
+        let tick = instance.exports().get::<Function>("tick")?;
         assert_eq!(
             instance.call::<(bool, bool)>(tick.clone(), 10.01).await?,
             (false, true)

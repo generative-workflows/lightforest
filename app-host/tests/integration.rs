@@ -17,6 +17,7 @@ fn bundled_extensions_open_every_registration(cx: &mut TestAppContext) {
         ("02-controls", &["controls"][..]),
         ("03-signals", &["signals"][..]),
         ("04-timeline", &["timeline"][..]),
+        ("05-video-player", &["video-player"][..]),
     ] {
         let app = block_on(host.start(&examples.join(directory).join("app"))).unwrap();
         assert!(
