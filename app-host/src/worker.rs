@@ -28,9 +28,10 @@ impl Worker {
     async fn initialize(
         runtime: Runtime,
         path: &Path,
+        config: InstanceConfig,
     ) -> Result<(Self, Vec<ViewInfo>, time::Frames)> {
         let module = runtime.load_module(path)?;
-        let mut instance = Instance::new(module.instantiate(InstanceConfig::new())?);
+        let mut instance = Instance::new(module.instantiate(config)?);
         let exports = instance.exports();
         let lua = exports
             .weak_lua()
@@ -86,10 +87,11 @@ impl Worker {
 pub async fn run(
     runtime: Runtime,
     path: PathBuf,
+    config: InstanceConfig,
     mut inbox: mpsc::UnboundedReceiver<Message>,
     ready: oneshot::Sender<Result<(InterruptHandle, Vec<ViewInfo>, time::Frames)>>,
 ) {
-    let (mut worker, views, frames) = match Worker::initialize(runtime, &path).await {
+    let (mut worker, views, frames) = match Worker::initialize(runtime, &path, config).await {
         Ok(worker) => worker,
         Err(error) => {
             let _ = ready.send(Err(error));

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use gpui::{App, AsyncWindowContext, Entity, Task};
-use lightforest_runtime::{Library, Runtime};
+use lightforest_runtime::{InstanceConfig, Library, Runtime};
 use lightforest_ui::theme::Theme;
 use tokio::sync::oneshot;
 
@@ -21,7 +21,7 @@ use crate::worker::Message;
 pub use lightforest_luau_ui::View;
 pub use registry::ViewInfo;
 
-fn library() -> Library {
+pub fn library() -> Library {
     lightforest_luau_ui::library()
         .source("runtime", include_str!("../../luau-ui/luau/runtime.luau"))
         .native("runtime", registry::bindings)
@@ -36,18 +36,14 @@ pub struct AppHost {
 }
 
 impl AppHost {
-    pub fn new() -> Result<Self> {
-        let runtime = Runtime::builder()
-            .library("app", library())
-            .library("media", lightforest_media_luau::library())
-            .build()?;
-        Ok(Self { runtime })
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime }
     }
 
     /// Load a fresh snapshot on its worker and wait for init() to succeed.
-    pub async fn start(&self, path: &Path) -> Result<AppInstance> {
+    pub async fn start(&self, path: &Path, config: InstanceConfig) -> Result<AppInstance> {
         let (worker, views, frames) =
-            WorkerHandle::start(self.runtime.clone(), path.to_owned()).await?;
+            WorkerHandle::start(self.runtime.clone(), path.to_owned(), config).await?;
         Ok(AppInstance {
             worker,
             views,

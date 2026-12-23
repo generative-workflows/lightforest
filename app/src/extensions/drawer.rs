@@ -73,7 +73,7 @@ pub fn drawer(
                 owner.update(cx, |extensions, cx| extensions.reload(id, cx));
             }));
         } else if matches!(entry.contents, Contents::Assets) {
-            actions = actions.child(caption(theme, "No app module"));
+            actions = actions.child(caption(theme, "Assets only"));
         } else {
             let owner = extensions.clone();
             actions = actions.child(

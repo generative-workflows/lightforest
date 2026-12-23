@@ -4,13 +4,22 @@ use std::path::Path;
 use anyhow::Result;
 use futures_lite::future::block_on;
 use gpui::TestAppContext;
-use lightforest_app_host::AppHost;
+use lightforest_app_host::{AppHost, library};
+use lightforest_runtime::{InstanceConfig, Runtime};
 use tempfile::tempdir;
+
+fn host() -> Result<AppHost> {
+    let runtime = Runtime::builder()
+        .library("app", library())
+        .library("media", lightforest_media_luau::library())
+        .build()?;
+    Ok(AppHost::new(runtime))
+}
 
 #[gpui::test]
 fn bundled_extensions_open_every_registration(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let host = AppHost::new().unwrap();
+    let host = host().unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.lightforest/extensions");
     for (directory, ids) in [
         ("01-counter", &["counter", "summary"][..]),
@@ -20,7 +29,9 @@ fn bundled_extensions_open_every_registration(cx: &mut TestAppContext) {
         ("05-video-player", &["video-player"][..]),
         ("06-webcam", &["webcam"][..]),
     ] {
-        let app = block_on(host.start(&examples.join(directory).join("app"))).unwrap();
+        let app =
+            block_on(host.start(&examples.join(directory).join("app"), InstanceConfig::new()))
+                .unwrap();
         assert!(
             app.views()
                 .iter()
@@ -38,14 +49,14 @@ fn bundled_extensions_open_every_registration(cx: &mut TestAppContext) {
 #[test]
 fn start_multiple_instances_from_one_host() -> Result<()> {
     block_on(async {
-        let host = AppHost::new()?;
+        let host = host()?;
         let dir = tempdir()?;
         fs::write(
             dir.path().join("init.luau"),
             "return {init = function() end}",
         )?;
-        let first = host.start(dir.path()).await?;
-        let second = host.start(dir.path()).await?;
+        let first = host.start(dir.path(), InstanceConfig::new()).await?;
+        let second = host.start(dir.path(), InstanceConfig::new()).await?;
         assert!(first.views().is_empty());
         drop(first);
         drop(second);
@@ -56,11 +67,15 @@ fn start_multiple_instances_from_one_host() -> Result<()> {
 #[test]
 fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
     block_on(async {
-        let host = AppHost::new()?;
+        let host = host()?;
         let dir = tempdir()?;
         let path = dir.path().join("init.luau");
         fs::write(&path, "return {init = function() error('failed init') end}")?;
-        let error = host.start(dir.path()).await.err().unwrap();
+        let error = host
+            .start(dir.path(), InstanceConfig::new())
+            .await
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("failed init"));
         fs::write(
             &path,
@@ -72,7 +87,11 @@ fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
             return { init = function() register() register() end }
         "#,
         )?;
-        let error = host.start(dir.path()).await.err().unwrap();
+        let error = host
+            .start(dir.path(), InstanceConfig::new())
+            .await
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("duplicate view"));
         fs::write(
             &path,
@@ -86,7 +105,7 @@ fn startup_reports_errors_and_reloads_the_source() -> Result<()> {
             end }
         "#,
         )?;
-        let replacement = host.start(dir.path()).await?;
+        let replacement = host.start(dir.path(), InstanceConfig::new()).await?;
         let [preview, timeline] = replacement.views() else {
             panic!("expected two registrations")
         };
@@ -123,7 +142,7 @@ fn apps_can_schedule_and_cancel_during_init() -> Result<()> {
             end}
         "#,
         )?;
-        let _app = AppHost::new()?.start(dir.path()).await?;
+        let _app = host()?.start(dir.path(), InstanceConfig::new()).await?;
         Ok(())
     })
 }
@@ -151,6 +170,6 @@ fn apps_can_use_media_buffers_without_file_access() -> Result<()> {
         "#
         ),
     )?;
-    let _app = block_on(AppHost::new()?.start(dir.path()))?;
+    let _app = block_on(host()?.start(dir.path(), InstanceConfig::new()))?;
     Ok(())
 }

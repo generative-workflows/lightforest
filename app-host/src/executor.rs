@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::thread;
 
 use anyhow::{Context, Result};
-use lightforest_runtime::Runtime;
 use lightforest_runtime::mlua::InterruptHandle;
+use lightforest_runtime::{InstanceConfig, Runtime};
 use tokio::runtime::Builder;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
@@ -19,7 +19,11 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    pub async fn start(runtime: Runtime, path: PathBuf) -> Result<(Self, Vec<ViewInfo>, Frames)> {
+    pub async fn start(
+        runtime: Runtime,
+        path: PathBuf,
+        config: InstanceConfig,
+    ) -> Result<(Self, Vec<ViewInfo>, Frames)> {
         let (sender, inbox) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let (ready, startup) = oneshot::channel();
@@ -31,7 +35,7 @@ impl WorkerHandle {
                     tokio::select! {
                         biased;
                         _ = stopped => {}
-                        _ = worker::run(runtime, path, inbox, ready) => {}
+                        _ = worker::run(runtime, path, config, inbox, ready) => {}
                     }
                 });
             })?;
@@ -67,6 +71,7 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Result;
+    use lightforest_runtime::{InstanceConfig, Runtime};
     use tempfile::tempdir;
     use tokio::time::timeout;
 
@@ -74,13 +79,13 @@ mod tests {
 
     #[tokio::test]
     async fn view_senders_do_not_keep_the_worker_alive() -> Result<()> {
-        let host = AppHost::new()?;
+        let host = AppHost::new(Runtime::new());
         let dir = tempdir()?;
         fs::write(
             dir.path().join("init.luau"),
             "return {init = function() end}",
         )?;
-        let instance = host.start(dir.path()).await?;
+        let instance = host.start(dir.path(), InstanceConfig::new()).await?;
         let events = instance.worker.sender();
         assert!(!events.is_closed());
         drop(instance);

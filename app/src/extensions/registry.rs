@@ -10,7 +10,7 @@ use uuid::Uuid;
 pub struct ExtensionId(pub Uuid);
 
 pub enum Contents {
-    App,
+    Executable,
     Assets,
     Invalid(String),
 }
@@ -25,8 +25,8 @@ impl ExtensionEntry {
     fn read(path: PathBuf) -> Self {
         let (name, contents) = match Extension::open(&path) {
             Ok(extension) => {
-                let contents = if extension.app.is_some() {
-                    Contents::App
+                let contents = if extension.app.is_some() || extension.compute.is_some() {
+                    Contents::Executable
                 } else {
                     Contents::Assets
                 };
@@ -76,10 +76,10 @@ impl Registry {
         self.entries.get(&id)
     }
 
-    pub fn refresh_app(&mut self, id: ExtensionId, name: &str) {
+    pub fn refresh(&mut self, id: ExtensionId, name: &str) {
         if let Some(entry) = self.entries.get_mut(&id) {
             name.clone_into(&mut entry.name);
-            entry.contents = Contents::App;
+            entry.contents = Contents::Executable;
         }
     }
 
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(registry.entries().count(), 1);
         let (id, entry) = registry.entries().next().unwrap();
         assert_eq!(entry.name, "Counter");
-        assert!(matches!(entry.contents, Contents::App));
+        assert!(matches!(entry.contents, Contents::Executable));
 
         fs::write(path.join(MANIFEST), "[")?;
         assert!(registry.scan()?.is_empty());

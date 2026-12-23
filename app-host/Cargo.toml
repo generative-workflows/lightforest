@@ -7,7 +7,6 @@ edition = "2024"
 anyhow.workspace = true
 gpui.workspace = true
 lightforest-luau-ui.workspace = true
-lightforest-media-luau.workspace = true
 lightforest-runtime.workspace = true
 lightforest-ui.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
@@ -15,4 +14,5 @@ tokio = { workspace = true, features = ["rt", "time"] }
 [dev-dependencies]
 futures-lite.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+lightforest-media-luau.workspace = true
 tempfile.workspace = true

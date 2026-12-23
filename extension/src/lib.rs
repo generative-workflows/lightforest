@@ -14,12 +14,13 @@ pub const MANIFEST: &str = "extension.toml";
 pub struct Extension {
     #[serde(default)]
     pub name: String,
-    pub app: Option<AppModule>,
+    pub app: Option<Module>,
+    pub compute: Option<Module>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppModule {
+pub struct Module {
     /// Resolved module directory containing init.luau.
     pub path: PathBuf,
 }
@@ -38,25 +39,29 @@ impl Extension {
                 .to_string_lossy()
                 .into_owned();
         }
-        if let Some(app) = &mut extension.app {
+        let root = directory.canonicalize()?;
+        for (name, module) in [
+            ("app", &mut extension.app),
+            ("compute", &mut extension.compute),
+        ] {
+            let Some(module) = module else { continue };
             ensure!(
-                !app.path.as_os_str().is_empty()
-                    && app
+                !module.path.as_os_str().is_empty()
+                    && module
                         .path
                         .components()
                         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
-                "app.path must be relative to the extension directory"
+                "{name}.path must be relative to the extension directory"
             );
-            let root = directory.canonicalize()?;
-            let module = root
-                .join(&app.path)
+            let path = root
+                .join(&module.path)
                 .canonicalize()
-                .with_context(|| format!("resolving app.path {}", app.path.display()))?;
+                .with_context(|| format!("resolving {name}.path {}", module.path.display()))?;
             ensure!(
-                module.starts_with(root) && module.is_dir(),
-                "app.path must be a directory within the extension"
+                path.starts_with(&root) && path.is_dir(),
+                "{name}.path must be a directory within the extension"
             );
-            app.path = module;
+            module.path = path;
         }
         Ok(extension)
     }
@@ -91,6 +96,25 @@ mod tests {
     }
 
     #[test]
+    fn compute_can_stand_alone_or_accompany_an_app() -> Result<()> {
+        let root = tempdir()?;
+        fs::create_dir(root.path().join("worker"))?;
+        for app in ["", "[app]\npath = '.'\n"] {
+            fs::write(
+                root.path().join(MANIFEST),
+                format!("{app}[compute]\npath = 'worker'"),
+            )?;
+            let package = Extension::open(root.path())?;
+            assert_eq!(package.app.is_some(), !app.is_empty());
+            assert_eq!(
+                package.compute.unwrap().path,
+                root.path().canonicalize()?.join("worker")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rejects_malformed_manifests_and_invalid_module_paths() -> Result<()> {
         let root = tempdir()?;
         let path = root.path().join(MANIFEST);
@@ -99,6 +123,7 @@ mod tests {
             "[app]",
             "[app]\npath = ''",
             "[app]\npath = '..'",
+            "[compute]\npath = '..'",
             "[app]\npath = '/'",
             "[app]\npath = 'extension.toml'",
         ] {

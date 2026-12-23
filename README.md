@@ -1,19 +1,18 @@
 # Lightforest
 
-Keep checkouts of `lightforest-runtime` and `lightforest-ui` beside this
-repository. Cargo uses both as local path dependencies.
+Check out `lightforest-runtime` and `lightforest-ui` beside this repository.
+Run `../lightforest-runtime/setup-libtorch.sh` once, or set `LIBTORCH` to an
+existing installation. Start the app with `cargo run` from this repository's root.
 
-Run the desktop app with `cargo run`. Drag the divider to resize both regions.
+Drag the divider to resize both regions.
 Drag the top grip onto the other region to swap, or near its edge to split.
 Hold Alt (Option on macOS) and Shift while dragging inside a region to detach
 and resize it. Drag its grip to move it. Escape cancels a drag.
 
 ## Try an extension
 
-Run `cargo run` from this repository's root. Open **Extensions** in the left
-rail and choose **Load** on Counter. Choose **Open** beside the Counter view,
-then focus the other region and open Summary. Click the counter to update
-both views. You can also open two independent counters.
+Open **Extensions** in the left rail and **Load** Counter. Open the Counter
+view in one region and Summary in the other. Click the counter to update both.
 
 **Close** clears the focused view and keeps the app running. Opening a new
 view replaces the focused view once its first build succeeds. **Unload**
@@ -27,28 +26,35 @@ old instance keeps all its views.
 
 ## Add an extension
 
-Create a directory under either of these locations.
-
-- Project — `.lightforest/extensions/` under the working directory at launch.
-- Global — `lightforest/extensions/` under the user's local data directory
-  (for example, `~/.local/share/lightforest/extensions/` on Linux by default).
-
-Put an `extension.toml` in the new directory.
+Create a folder under `.lightforest/extensions/` in the project or
+`lightforest/extensions/` in your local data directory. Add `extension.toml`.
 
 ```toml
-name = "Counter"
-
 [app]
 path = "app"
+
+[compute]
+path = "compute"
 ```
 
-The path points to a directory inside the extension containing `init.luau`.
-An extension with only assets can omit `[app]`. The name defaults to the
-directory name. Extensions can share a name, even in the same scope.
+Both sections are optional. Each path names a directory containing
+`init.luau`. Set `name` at the top of the manifest to override the folder's
+display name.
 
-Lightforest scans immediate children at startup and when you choose **Scan**.
-Scanning never executes code. If you remove a running extension's directory,
-you can still use its current view until you unload or replace it.
+**Scan** reads manifests. **Load** registers operations before starting the
+app. All apps in the window can find them with `require("@compute/jobs").discover()`.
+A folder named `resize` registers `resize` for a single operation or IDs like
+`resize/thumbnail` for multiple operations. Compute folder names must be
+unique within a window.
+
+Apps can browse read-only model directories with `@std/fs`. Use `fs.list("/")`
+to find available roots and pass an open file to the worker in the job's
+`config`. Workers have no model directories mounted.
+
+| App path | On disk |
+|---|---|
+| `/project-models` | `.lightforest/models/` in the project |
+| `/global-models` | `lightforest/models/` in your local data directory |
 
 ## Register views
 
@@ -176,8 +182,6 @@ Each view has a `build()` function returning a fresh tree. Use `ui.column(childr
 `ui.grid { columns = 2, children = children }` to arrange text and buttons.
 Children are a dense array of elements from the current build. Each element
 can appear once in a tree, up to 256 levels deep including the root.
-Filesystem, network, and process access
-remain disabled by default.
 
 ### Embedding the UI library
 

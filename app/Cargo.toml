@@ -9,7 +9,10 @@ dirs = "6"
 gpui.workspace = true
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
 lightforest-app-host = { path = "../app-host" }
+lightforest-compute.workspace = true
 lightforest-extension = { path = "../extension" }
+lightforest-media-luau.workspace = true
+lightforest-runtime.workspace = true
 lightforest-ui.workspace = true
 lightforest-workspace.workspace = true
 uuid = { version = "1", features = ["v4"] }

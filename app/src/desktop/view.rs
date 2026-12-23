@@ -53,12 +53,14 @@ impl Desktop {
         let [left, right] = [RegionId(1), RegionId(2)];
         let layout = Layout::split(left, Direction::Right, right);
         let regions = [left, right].map(|id| (id, cx.new(|_| Region::default())));
-        let local = project
-            .as_ref()
-            .map(|p| ("Project", p.directories().extensions.clone()));
-        let global = global.map(|dirs| ("Global", dirs.extensions));
-        let roots = local.into_iter().chain(global);
-        let extensions = cx.new(|cx| Extensions::new(theme, window.to_async(cx), roots));
+        let extensions = cx.new(|cx| {
+            Extensions::new(
+                theme,
+                window.to_async(cx),
+                project.as_ref().map(Project::directories),
+                global.as_ref(),
+            )
+        });
         cx.observe(&extensions, |_, _, cx| cx.notify()).detach();
         cx.bind_keys([KeyBinding::new("ctrl-r", ReloadExtension, None)]);
         let space = Space::new(layout.clone(), window, cx);

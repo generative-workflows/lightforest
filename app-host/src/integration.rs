@@ -9,7 +9,7 @@ use gpui::{
     Context, Entity, IntoElement, ParentElement, Render, TestAppContext, VisualTestContext, Window,
     div,
 };
-use lightforest_runtime::Runtime;
+use lightforest_runtime::{InstanceConfig, Runtime};
 use tempfile::tempdir;
 
 use crate::{AppHost, AppInstance, View, library};
@@ -33,7 +33,7 @@ fn start(script: &str) -> (AppInstance, Receiver<String>) {
     let runtime = Runtime::builder().library("app", library).build().unwrap();
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("init.luau"), script).unwrap();
-    let app = block_on(AppHost { runtime }.start(dir.path())).unwrap();
+    let app = block_on(AppHost::new(runtime).start(dir.path(), InstanceConfig::new())).unwrap();
     (app, events)
 }
 
