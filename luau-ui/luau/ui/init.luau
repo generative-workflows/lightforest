@@ -11,6 +11,12 @@ export type View = { build: () -> Element, dispose: (() -> ())? }
 --[[ An opaque value from an icon set, such as icons.tabler.play. ]]
 export type Icon = icons.Icon
 
+--[[ A shared preview. current returns nil until the first image is presented. ]]
+export type Surface = {
+    read present: (self: Surface, image: NativeImage) -> (),
+    read current: (self: Surface) -> NativeImage?,
+}
+
 --[[
     An opaque key shared by events from one mounted element. It survives
     rebuilds while the ID remains in the view. Removing the element releases
@@ -178,6 +184,8 @@ type Native = {
     caption: (string, Props?) -> Element,
     sigil: (number, Props?) -> Element,
     icon: (Icon, number?, Layout?) -> Element,
+    surface: () -> Surface,
+    image: (NativeImage | Surface, Props?) -> Element,
     elapsedTime: (number, Props?) -> Element,
     mediaPlaceholder: (MediaPlaceholderProps) -> Element,
     rule: (Props?) -> Element,
@@ -227,6 +235,16 @@ end
 --[[ Draws an icon from @app/icons. Size defaults to half the theme's control height. ]]
 function ui.icon(glyph: Icon, size: number?, layout: Layout?): Element
     return native.icon(glyph, size, layout)
+end
+
+--[[ Creates an empty surface. Presenting an image updates every view displaying it. ]]
+function ui.surface(): Surface
+    return native.surface()
+end
+
+--[[ Displays an image or follows a surface without rebuilding the view. ]]
+function ui.image(source: NativeImage | Surface, props: Props?): Element
+    return native.image(source, props)
 end
 
 --[[ Shows elapsed whole minutes and seconds, such as 1:05. ]]

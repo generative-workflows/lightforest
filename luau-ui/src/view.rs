@@ -18,6 +18,7 @@ use lightforest_ui::components::{
     waveform,
 };
 use lightforest_ui::gestures::drag::{DragExt, DragHandle};
+use lightforest_ui::graphics::image;
 use lightforest_ui::icons::icon;
 use lightforest_ui::layout::{column, grid, observe_layout, row, stack};
 use lightforest_ui::theme::Theme;
@@ -276,6 +277,11 @@ impl View {
                 Visual::NavigationMessage(text) => navigation_message(&self.theme, text.clone()),
                 Visual::NavigationStatus(text) => navigation_status(&self.theme, text.clone()),
                 Visual::Sigil(size) => sigil(&self.theme, px(*size)),
+                Visual::Image(source) => div().child(
+                    image(source.clone())
+                        .when_some(layout.width, |el, width| el.w(width))
+                        .when_some(layout.height, |el, height| el.h(height)),
+                ),
                 Visual::Icon { glyph, size } => {
                     let icon = icon(*glyph)
                         .size(size.map(px).unwrap_or(self.theme.control_height * 0.5))

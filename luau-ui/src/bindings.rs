@@ -7,10 +7,10 @@ use lightforest_runtime::mlua::{self, Error, Function, Lua, Table, UserDataRef, 
 use lightforest_ui::components::{MediaStatus, PlotSamples};
 use lightforest_ui::layout::Columns;
 
-use crate::finite;
 use crate::icons::{self, IconValue};
 use crate::tree::{Node, NodeIndex, Visual};
 use crate::vm::{self, element};
+use crate::{finite, graphics};
 
 /// Register under a host-chosen namespace. Scripts import @namespace/ui and its families.
 pub fn library() -> Library {
@@ -167,6 +167,7 @@ fn color(props: &Table) -> mlua::Result<Rgba> {
 
 fn ui(lua: &Lua) -> mlua::Result<Table> {
     let ui = lua.create_table()?;
+    graphics::register(lua, &ui)?;
     ui.set("text", text(lua, Visual::Text)?)?;
     ui.set("title", text(lua, Visual::Title)?)?;
     ui.set("label", text(lua, Visual::Label)?)?;

@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use gpui::{Axis, DefiniteLength, Edges, Overflow, Pixels, Point, Rgba, SharedString};
 use lightforest_ui::components::{MediaStatus, PlotSamples};
 use lightforest_ui::gestures::drag::DragStart;
+use lightforest_ui::graphics::ImageSource;
 use lightforest_ui::layout::Columns;
 
 use crate::icons::IconValue;
@@ -140,6 +141,7 @@ pub enum Visual {
     NavigationMessage(String),
     NavigationStatus(String),
     Sigil(f32),
+    Image(ImageSource),
     Icon {
         glyph: IconValue,
         size: Option<f32>,

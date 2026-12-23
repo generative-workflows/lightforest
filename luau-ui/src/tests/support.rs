@@ -18,6 +18,7 @@ pub fn instantiate(source: &str) -> Result<Instance> {
     let root = tempdir()?;
     fs::write(root.path().join("init.luau"), source)?;
     Runtime::builder()
+        .library("media", lightforest_media_luau::library())
         .library("test", library())
         .build()?
         .load_module(root.path())?

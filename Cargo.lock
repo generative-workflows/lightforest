@@ -3259,6 +3259,7 @@ dependencies = [
  "criterion",
  "futures-lite",
  "gpui",
+ "lightforest-media-luau",
  "lightforest-runtime",
  "lightforest-ui",
  "tempfile",
@@ -3316,6 +3317,9 @@ name = "lightforest-ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "image",
+ "lightforest-media",
+ "tokio",
 ]
 
 [[package]]

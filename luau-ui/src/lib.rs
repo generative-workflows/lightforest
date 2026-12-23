@@ -1,6 +1,7 @@
 //! Build views in a thread-local Luau instance and mount them in GPUI.
 
 mod bindings;
+mod graphics;
 mod icons;
 #[cfg(test)]
 mod tests;
