@@ -2,6 +2,7 @@
     "languageMode": "strict",
     "aliases": {
         "app": "./luau-ui/luau",
+        "std": "../lightforest-runtime/runtime/std",
         "media": "../lightforest-runtime/media-luau/luau"
     }
 }
